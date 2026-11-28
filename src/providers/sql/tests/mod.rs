@@ -1,4 +1,6 @@
 use super::utils::{statement_kind, StatementKind};
+use super::{create_query_builder, dialect_from_connection, SqlDialectResolver};
+use crate::sql::types::SqlDialect;
 
 #[test]
 fn select_is_a_read() {
@@ -67,4 +69,39 @@ fn a_write_with_returning_returns_rows() {
     statement_kind("update users set name = 'b' returning *"),
     StatementKind::Read
   );
+}
+
+#[test]
+fn sql_dialect_resolver_wrappers_match_the_new_associated_functions() {
+  for connection in [
+    "postgres://localhost/app",
+    "postgresql://localhost/app",
+    "sqlite://./app.db",
+    "/tmp/app.sqlite",
+    "file::memory:?cache=shared",
+    "mysql://localhost/app",
+    "mongodb://localhost:27017",
+    "redis://localhost:6379",
+    "an-unknown-driver",
+  ] {
+    assert_eq!(
+      dialect_from_connection(connection),
+      SqlDialectResolver::from_connection(connection),
+      "dialect mismatch for {connection}"
+    );
+  }
+
+  // SqlQueryBuilder exposes its dialect (the only state it holds), so compare
+  // the resolved dialect rather than requiring a PartialEq impl on the builder.
+  for dialect in [
+    SqlDialect::PostgreSQL,
+    SqlDialect::SQLite,
+    SqlDialect::MySQL,
+  ] {
+    assert_eq!(
+      create_query_builder(dialect).dialect(),
+      SqlDialectResolver::query_builder(dialect).dialect(),
+      "builder dialect mismatch for {dialect:?}"
+    );
+  }
 }

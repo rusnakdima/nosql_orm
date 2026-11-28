@@ -1,5 +1,7 @@
 use crate::error::{OrmError, OrmResult};
-use crate::providers::kv_common::{document_id, document_id_or_new, select_documents};
+use crate::providers::kv_common::{
+  document_id, document_id_or_new, select_documents, DocumentSelector,
+};
 use crate::query::Filter;
 use serde_json::json;
 
@@ -106,4 +108,58 @@ fn sort_then_page_returns_the_requested_window() {
 fn limit_zero_returns_nothing() {
   let page = select_documents(docs(), None, None, Some(0), None, true);
   assert!(page.is_empty());
+}
+
+#[test]
+fn document_selector_wrappers_match_the_new_associated_functions() {
+  // Flat id, missing id, empty id, non-string id and nested docs all produce
+  // the same Option<String> through the wrapper and the associated function.
+  for doc in [
+    json!({"id": "caller-id", "name": "a"}),
+    json!({"name": "a"}),
+    json!({"id": "", "name": "a"}),
+    json!({"id": 7}),
+    json!({"meta": {"id": "nested-id"}}),
+  ] {
+    assert_eq!(
+      document_id(&doc),
+      DocumentSelector::document_id(&doc),
+      "{doc}"
+    );
+  }
+
+  // document_id_or_new is deterministic only when the caller supplied an id;
+  // without one both paths mint a fresh uuid, so assert the shared non-empty
+  // contract there instead of byte equality.
+  for doc in [
+    json!({"id": "caller-id"}),
+    json!({"id": "nested", "meta": {"id": "inner"}}),
+  ] {
+    assert_eq!(
+      document_id_or_new(&doc),
+      DocumentSelector::document_id_or_new(&doc),
+      "{doc}"
+    );
+  }
+  for doc in [json!({"name": "a"}), json!({"id": ""})] {
+    assert!(!document_id_or_new(&doc).is_empty());
+    assert!(!DocumentSelector::document_id_or_new(&doc).is_empty());
+  }
+
+  // Nested documents exercise the filter/sort/page seam as well.
+  let nested = vec![
+    json!({"id": "a", "rank": 3, "meta": {"tier": "gold"}}),
+    json!({"id": "b", "rank": 1, "meta": {"tier": "bronze"}}),
+    json!({"id": "c", "rank": 2, "meta": {"tier": "silver"}}),
+    json!({"id": "d", "rank": 4, "meta": {"tier": "gold"}}),
+  ];
+  let rule = Filter::Eq("meta.tier".to_string(), json!("gold"));
+  assert_eq!(
+    select_documents(nested.clone(), Some(&rule), None, None, Some("rank"), true),
+    DocumentSelector::select(nested.clone(), Some(&rule), None, None, Some("rank"), true)
+  );
+  assert_eq!(
+    select_documents(nested.clone(), None, Some(1), Some(2), Some("rank"), false),
+    DocumentSelector::select(nested, None, Some(1), Some(2), Some("rank"), false)
+  );
 }
