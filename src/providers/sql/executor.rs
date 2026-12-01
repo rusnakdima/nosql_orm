@@ -33,10 +33,10 @@ pub trait SqlExecutor: SqlProviderHelpers + Send + Sync + Clone + 'static {
   async fn list_indexes_for(&self, collection: &str) -> OrmResult<Vec<IndexInfo>>;
 
   // The backend's capability set. This default is what every
-  // connection-owning SQL backend (SQLite, DuckDB, SQL Server, Oracle)
-  // claims — indexes, transactions and raw queries through the shared body
-  // above. A backend that cannot honour one of them (ClickHouse has no
-  // interactive transactions) overrides this.
+  // connection-owning SQL backend (SQLite, Postgres, MySQL, DuckDB, SQL
+  // Server, Oracle) claims — indexes, transactions and raw queries through
+  // the shared body above. A backend that cannot honour one of them
+  // (ClickHouse has no interactive transactions) overrides this.
   fn sql_capabilities(&self) -> ProviderCapabilities {
     ProviderCapabilities::none()
       .with(Capability::Indexes)

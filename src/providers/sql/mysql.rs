@@ -1,8 +1,8 @@
 use crate::error::{map_err_connection, map_err_query, OrmError, OrmResult};
 use crate::provider::{
-  AdminCommands, Capability, CollectionMeta, CollectionSchema, CollectionStats, ConnectionHealth,
-  FieldInfo, IndexInfo, ProviderCapabilities, ProviderConfig, RawResult, SavepointControl,
-  SchemaIntrospection, TransactionControl, TransactionId,
+  AdminCommands, CollectionMeta, CollectionSchema, CollectionStats, ConnectionHealth, FieldInfo,
+  IndexInfo, ProviderConfig, RawResult, SavepointControl, SchemaIntrospection, TransactionControl,
+  TransactionId,
 };
 use crate::providers::sql::common::SqlProviderHelpers;
 use crate::providers::sql::row;
@@ -263,13 +263,6 @@ impl crate::providers::sql::SqlExecutor for MySqlProvider {
 
   async fn list_indexes_for(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
     self.list_mysql_indexes(collection).await
-  }
-
-  fn sql_capabilities(&self) -> ProviderCapabilities {
-    ProviderCapabilities::none()
-      .with(Capability::Indexes)
-      .with(Capability::RawQueries)
-      .with(Capability::Transactions)
   }
 }
 
