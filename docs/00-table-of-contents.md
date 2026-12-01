@@ -33,10 +33,10 @@
 - [07-features/07x-streaming.md](07-features/07x-streaming.md) - Streaming results
 - [07-features/07y-offline-sync.md](07-features/07y-offline-sync.md) - Offline-first sync
 - [07-features/07z-encryption.md](07-features/07z-encryption.md) - Encryption at rest
-- [07-features/08a-new-sql-dbs.md](07-features/08a-new-sql-dbs.md) - New SQL providers (implemented via reuse)
-- [07-features/08b-new-nosql-dbs.md](07-features/08b-new-nosql-dbs.md) - New NoSQL providers (implemented via reuse)
+- [07-features/08a-new-sql-dbs.md](07-features/08a-new-sql-dbs.md) - New SQL providers (native drivers + wire-compatible aliases)
+- [07-features/08b-new-nosql-dbs.md](07-features/08b-new-nosql-dbs.md) - New NoSQL providers (native drivers + Mongo aliases)
 - [07-features/08c-graphql-provider.md](07-features/08c-graphql-provider.md) - GraphQL provider (implemented via JSON reuse)
-- [07-features/08c-vector-dbs.md](07-features/08c-vector-dbs.md) - Vector database providers (implemented via reuse)
+- [07-features/08c-vector-dbs.md](07-features/08c-vector-dbs.md) - Vector database providers (`pgvector`, `redis-vector`, and Mongo aliases)
 - [07-features/07p-subscription.md](07-features/07p-subscription.md) - Real-time subscriptions
 - [07-features/07q-cache.md](07-features/07q-cache.md) - Query caching
 - [07-features/07r-sql.md](07-features/07r-sql.md) - SQL utilities

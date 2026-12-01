@@ -20,7 +20,6 @@ Extend the NoSQL provider family beyond MongoDB/Redis.
 | Firestore | `firestore` | 🟡 alias over `MongoProvider` |
 | Elasticsearch / OpenSearch | `elasticsearch` | ✅ **native** — `reqwest` (HTTP) |
 | Neo4j | `neo4j` | 🟡 alias over `MongoProvider` |
-| InfluxDB | `influxdb` | ✅ **native** — `influxdb` (HTTP) |
 | Cassandra / ScyllaDB | `cassandra` | 🟡 alias over `MongoProvider` |
 
 An alias exposes the full `Storage`, `SchemaIntrospection` and

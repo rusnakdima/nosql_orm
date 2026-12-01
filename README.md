@@ -39,11 +39,11 @@ nosql_orm = "0.10"                                          # JSON only
 Feature flags: `json` (default), `mongo`, `redis`, `sql` (`sql-postgres`,
 `sql-sqlite`, `sql-mysql`), `full`, `query_cache`, `embedded`,
 `inheritance`, `lazy`, plus the new provider flags (`sql-mssql`,
-`sql-oracle`, `sql-duckdb`, `sql-clickhouse`, `couchdb`, `couchbase`,
-`dynamodb`, `firestore`, `elasticsearch`, `neo4j`, `influxdb`, `cassandra`,
-`etcd`, `graphql`, `pinecone`, `weaviate`, `milvus`, `qdrant`, `chroma`,
-`redis-vector`). All 36 feature flags build and pass `cargo test`
-individually (measured 2026-11-14). See `docs/07-features/README.md` for
+`sql-oracle`, `sql-cockroach`, `sql-duckdb`, `sql-clickhouse`, `sql-mariadb`,
+`couchdb`, `couchbase`, `dynamodb`, `firestore`, `elasticsearch`, `neo4j`,
+`influxdb`, `cassandra`, `etcd`, `graphql`, `pinecone`, `weaviate`, `milvus`,
+`qdrant`, `chroma`, `pgvector`, `redis-vector`). All 36 feature flags build and
+pass `cargo test` individually (measured 2026-11-14). See `docs/07-features/README.md` for
 the per-feature status, including what is still coming soon.
 
 ## Quick start

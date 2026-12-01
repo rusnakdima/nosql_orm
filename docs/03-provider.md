@@ -205,19 +205,22 @@ Used for provider-to-provider replication. See `src/providers/sync.rs`.
 - [07-features/](07-features/) — Feature modules
 ---
 
-## Additional providers (implemented via reuse)
+## Additional providers
 
-See `docs/07-features/08a-new-sql-dbs.md` and
-`docs/07-features/08b-new-nosql-dbs.md`.
+See `docs/07-features/08a-new-sql-dbs.md`,
+`docs/07-features/08b-new-nosql-dbs.md`, and
+`docs/07-features/08c-vector-dbs.md`.
 
-**SQL:** MSSQL, Oracle, CockroachDB, DuckDB, ClickHouse, MariaDB.
-**NoSQL:** CouchDB, Couchbase, DynamoDB, Firestore, Elasticsearch/OpenSearch,
-Neo4j, InfluxDB, Cassandra/ScyllaDB, etcd.
-**GraphQL:** GraphQL provider.
-**Vector DBs:** Pinecone, Weaviate, Milvus, Qdrant, Chroma, pgvector, Redis vector.
+**SQL:**
+- Native drivers: `sql-mssql` (`tiberius`), `sql-oracle` (`oracle`), `sql-duckdb` (`duckdb`), `sql-clickhouse` (`clickhouse`).
+- Wire-compatible aliases: `sql-cockroach` (`PostgresProvider`), `sql-mariadb` (`MySqlProvider`).
 
-Each feature-gated provider reuses an existing implementation
-(`PostgresProvider`, `SqliteProvider`, `MySqlProvider`, `MongoProvider`,
-`RedisProvider` or `JsonProvider`) and therefore exposes the full
-`Storage` + `SchemaIntrospection` + `AdminCommands` + `TransactionControl`
-contract. Native driver backends are a future enhancement.
+**NoSQL:**
+- Native drivers: `etcd` (`etcd-client`), `influxdb` (`influxdb`), `couchdb` (`reqwest`), `dynamodb` (`reqwest`), `elasticsearch` (`reqwest`).
+- Baseline aliases (`MongoProvider`, native drivers pending): `couchbase`, `firestore`, `neo4j`, `cassandra`.
+
+**GraphQL:** `graphql` (`GraphQLProvider` alias over `JsonProvider`).
+**Vector DBs:** `pgvector` (`PostgresProvider`), `redis-vector` (`RedisVectorProvider`), plus baseline aliases (`pinecone`, `weaviate`, `milvus`, `qdrant`, `chroma` over `MongoProvider`).
+
+Each provider exposes the `Storage` + `SchemaIntrospection` + `AdminCommands` +
+`TransactionControl` contract.

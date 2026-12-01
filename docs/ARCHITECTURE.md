@@ -74,9 +74,12 @@ src/
 ├── validators/         field validators, ValidationError, ValidationResult
 ├── logging/            query logger, file query logger, db query logger, wrapper
 ├── aggregation/        MongoDB-style pipeline stages
+├── batch.rs            bulk insert/update/upsert/delete + BatchResult
 ├── cache/              QueryCache (feature = "query_cache")
 ├── constraints/        ColumnDef, IndexDef, ColumnConstraint (used by Schema)
 ├── schema/             Schema, SchemaManager, table prefixes
+├── search.rs           tokeniser, stemmer, stop-words, search_ranked
+├── structure.rs        schema/structure helpers
 ├── events/             EntityEvents, EntityEventListener
 ├── field_meta.rs       field-level metadata
 ├── id/                 id strategies and generator
@@ -111,8 +114,8 @@ src/
 
 ### Feature-gated extension modules
 
-Compiled only when their feature is enabled. Self-contained implementations,
-not wired into `Storage`, `Repository` or any provider.
+Compiled only when their feature is enabled, and wired into `Repository` behind
+their feature flags (`Cargo.toml` opt-in extensions):
 
 | Module | Feature | Contents |
 |---|---|---|
@@ -168,17 +171,21 @@ let user = users.save(user).await?;
 | `sql-mssql`, `sql-oracle`, `sql-cockroach`, `sql-duckdb`, `sql-clickhouse`, `sql-mariadb` | SQL provider flags — MSSQL/Oracle/DuckDB/ClickHouse are native drivers, CockroachDB/MariaDB are wire-compatible aliases |
 | `etcd` | native NoSQL provider — `EtcdProvider` (`etcd-client`) |
 | `influxdb` | native NoSQL provider — `InfluxDbProvider` (`influxdb`) |
-| `couchdb`, `couchbase`, `dynamodb`, `firestore`, `elasticsearch`, `neo4j`, `cassandra` | NoSQL provider aliases (native drivers pending) |
+| `couchdb`, `dynamodb`, `elasticsearch` | native NoSQL providers over `reqwest` (`CouchDbProvider`, `DynamoDbProvider`, `ElasticsearchProvider`) |
+| `couchbase`, `firestore`, `neo4j`, `cassandra` | NoSQL provider aliases over `MongoProvider` (native drivers pending) |
 | `graphql` | GraphQL provider (JSON reuse) |
-| `pinecone`, `weaviate`, `milvus`, `qdrant`, `chroma` | vector provider aliases (native drivers pending) |
+| `pinecone`, `weaviate`, `milvus`, `qdrant`, `chroma` | vector provider aliases over `MongoProvider` (native drivers pending) |
+| `pgvector` | PostgreSQL + `vector` extension (`PgVectorProvider`, feature `pgvector` → `sql-postgres`) |
 | `redis-vector` | native vector provider — `RedisVectorProvider` (embedding stored with the doc, in-process scoring) |
-| `full` | `json`, `mongo`, `redis`, `sql` plus all provider aliases |
+| `full` | `json`, `mongo`, `redis`, `sql` plus all SQL/NoSQL/GraphQL/vector provider flags |
 | `query_cache` | `cache::QueryCache` |
 | `embedded`, `inheritance`, `lazy` | one extension module each |
 
-Every provider feature has an implementation: the new SQL/NoSQL/vector
-flags alias an existing provider (`PostgresProvider`, `SqliteProvider`,
-`MongoProvider`, `RedisProvider` or `JsonProvider`).
+Every provider feature has an implementation: dedicated native drivers for
+`sql-mssql`, `sql-oracle`, `sql-duckdb`, `sql-clickhouse`, `etcd`, `influxdb`,
+`couchdb`, `dynamodb`, `elasticsearch`, and `redis-vector`; wire-compatible or
+baseline reuse of `PostgresProvider`, `MySqlProvider`, `MongoProvider`, or
+`JsonProvider` for the remaining alias flags.
 
 ## 7. Tests
 

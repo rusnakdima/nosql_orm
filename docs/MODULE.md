@@ -123,10 +123,9 @@ for reads.
 
 ### `providers/sql/` (feature `sql-*`)
 
-`SqliteProvider` (560), `PostgresProvider` (580), `MySqlProvider` (601), plus
-`common` (178), `executor` (244), `row` (107), `utils` (364), `mod` (73);
-plus the native drivers listed below and `postgres.rs` (629),
-`mysql.rs` (650), `sqlite.rs` (610).
+`SqliteProvider` (`sqlite.rs`), `PostgresProvider` (`postgres.rs`),
+`MySqlProvider` (`mysql.rs`), plus `common`, `executor`, `row`, `utils`, `mod`,
+and the native drivers listed below.
 `capabilities()`: all three advertise `Indexes`, `Transactions`,
 `RawQueries`. Extra: `dialect()`, `query_builder()`, `build_select(...)`.
 
@@ -298,7 +297,7 @@ source.rs (70)            → MigrationSource, MigrationLoader, SqlFileLoader
 | `events/` | `src/events/` | `EntityEvents`, `EntityEventListener`, `Event`, `EventType`, `InsertEvent`, `UpdateEvent`, `DeleteEvent`, `QueryEvent`. |
 | `validators/` | `src/validators/` | `FieldValidator`, `EmailValidator`, `LengthValidator`, `PatternValidator`, `RangeValidator`, `EnumValidator`, `CompositeValidator`, `EntityValidator`, `ValidationError`, `ValidationResult`. |
 | `model_helper.rs` | `src/model_helper.rs` | `ModelHelper`, `WithValidation`, `ModelValidationError`. |
-| `soft_delete.rs` | `src/soft_delete.rs` | `SoftDeleteable` + `SoftDeleteExt`. |
+| `soft_delete.rs` | `src/soft_delete.rs` | `SoftDeletable` + `SoftDeleteExt`. |
 | `timestamps.rs` | `src/timestamps.rs` | `Timestamps` trait + `apply_timestamps`, `TimestampFields`, `timestamp_now_rfc3339`. |
 | `field_meta.rs` | `src/field_meta.rs` | `FieldMeta`, `FieldType`, `RelationFieldType`, `RelationMeta`, `EntityFields`, `ValidateMeta`, `ValidatorType`. |
 | `macros.rs` | `src/macros.rs` | Filter helper constructors + `filter!` / `filters!`. |
@@ -306,6 +305,8 @@ source.rs (70)            → MigrationSource, MigrationLoader, SqlFileLoader
 | `id/` | `src/id/` | id strategies and generator. |
 | `schema/` | `src/schema/` | `Schema`, `SchemaManager`, `PrefixConfig`, `PrefixHolder`. |
 | `nosql_index/` | `src/nosql_index/` | `NosqlIndex`, `NosqlIndexInfo`, `NosqlIndexType`, `IndexManager`. |
+| `batch` | `src/batch.rs` | `BatchResult`, `BatchError`, chunked/detailed bulk ops. |
+| `structure` | `src/structure.rs` | Schema structure helpers. |
 
 ### Wrapper / feature modules (always compiled)
 
@@ -325,10 +326,10 @@ source.rs (70)            → MigrationSource, MigrationLoader, SqlFileLoader
 
 ### Feature-gated extension modules
 
-`embedded/` (141), `inheritance/` (111), `lazy/` (279) are compiled only
-under their own feature (`embedded`, `inheritance`, `lazy`). Nothing in
-`Storage`, `Repository` or the providers calls them — integration is coming
-soon.
+`embedded/` (141), `inheritance/` (111), `lazy/` (279) are compiled under their
+own feature (`embedded`, `inheritance`, `lazy`) and wired into `Repository`
+(`src/repository/crud.rs`, `src/repository/query.rs`, `src/repository/find.rs`,
+`src/repository/relations.rs`).
 
 `cache/` (258) is compiled under `query_cache`.
 
@@ -392,9 +393,10 @@ query_cache, embedded, inheritance, lazy
 
 ## 14. Notes
 
-- There is no `cli/`, `compiled.rs`, `pool/`, `graphql/` or `search/`
+- There is no `cli/`, `compiled.rs`, `pool/`, or `graphql/`
   module. `graphql` is a provider **alias** (`GraphQLProvider` =
-  `JsonProvider`), not a module. CDC and subscription are top-level files
-  (`src/cdc.rs`, `src/subscription.rs`), not directories.
+  `JsonProvider`), not a module. Full-text search (`src/search.rs`), CDC
+  (`src/cdc.rs`), and subscription (`src/subscription.rs`) are top-level files
+  rather than directories.
 - Older revisions of this document listed `cdc/` and `subscription/` as
   absent; both now exist as files (added 0.10.0).

@@ -159,13 +159,14 @@ Write-buffer wrappers: `MongoTxStorage`, `RedisTxStorage`.
 ## Search
 
 `Storage::search()` is available on the provider (and forwards through the
-repository's provider):
+repository's provider), backed by `src/search.rs` (tokenisation, stemming,
+stop-words, and field-weighted ranking via `search_ranked` / `search_with_analyzer`):
 
 ```rust
 repo.provider().search("docs", &["title", "body"], "rust").await?
 ```
 
-In-memory substring baseline; provider-native ranking is coming soon.
+In-process tokenised/stemmed/field-weighted scoring (`src/search.rs`); provider-native search indexes (`$text`, `tsvector`, FTS5) are coming soon.
 
 ---
 

@@ -203,7 +203,7 @@ WithLoaded<Entity>
 | `lazy` | `src/lazy/` | Lazy loading (feature `lazy`) |
 | `embedded` | `src/embedded/` | Embedded entities (feature `embedded`) |
 | `inheritance` | `src/inheritance/` | Table inheritance (feature `inheritance`) |
-| `search` | `src/provider.rs` | Full-text search — `Storage::search()` default impl |
+| `search` | `src/search.rs` | Full-text search — tokenisation, stemming, stop-words, field-weighted ranking (`Storage::search*`) |
 | `aggregation` | `src/aggregation/` | Aggregation pipeline |
 | `cdc` | `src/cdc.rs` | Change data capture |
 | `graphql` | `src/new_providers.rs` | GraphQLProvider (JSON reuse) |
@@ -220,8 +220,8 @@ WithLoaded<Entity>
 | `logging` | `src/logging/` | Query logging |
 | `transaction` | `src/repository/transaction.rs` | Transaction support (delegates to `TransactionControl`) |
 
-There is no `src/cli/` or `src/search/` directory: search lives on the
-`Storage` trait, and transaction support on `TransactionControl`.
+There is no `src/cli/` directory: search lives in `src/search.rs` (backing
+`Storage::search*`), and transaction support on `TransactionControl`.
 
 ---
 
@@ -610,7 +610,7 @@ pub enum Stage {
 [features]
 default = ["json"]
 json = []
-mongo = ["dep:mongodb", "dep:futures-util"]
+mongo = ["dep:mongodb"]
 redis = ["dep:redis"]
 query_cache = []
 
@@ -620,22 +620,22 @@ sql-sqlite = ["dep:rusqlite"]
 sql-mysql = ["dep:mysql_async"]
 sql = ["sql-postgres", "sql-sqlite", "sql-mysql"]
 
-# Provider aliases (enable the underlying driver feature)
-sql-mssql = ["sql-postgres"]
-sql-oracle = ["sql-postgres"]
+# Native SQL/NoSQL/Vector drivers & aliases
+sql-mssql = ["dep:tiberius", "dep:tokio-util"]
+sql-oracle = ["dep:oracle"]
 sql-cockroach = ["sql-postgres"]
-sql-duckdb = ["sql-sqlite"]
-sql-clickhouse = ["sql-postgres"]
+sql-duckdb = ["dep:duckdb"]
+sql-clickhouse = ["dep:clickhouse"]
 sql-mariadb = ["sql-mysql"]
-couchdb = ["mongo"]
+etcd = ["dep:etcd-client"]
+couchdb = ["dep:reqwest"]
 couchbase = ["mongo"]
-dynamodb = ["redis"]
+dynamodb = ["dep:reqwest"]
 firestore = ["mongo"]
-elasticsearch = ["mongo"]
+elasticsearch = ["dep:reqwest"]
 neo4j = ["mongo"]
-influxdb = ["redis"]
+influxdb = ["dep:influxdb"]
 cassandra = ["mongo"]
-etcd = ["redis"]
 graphql = ["json"]
 pinecone = ["mongo"]
 weaviate = ["mongo"]
@@ -728,7 +728,7 @@ async fn main() -> OrmResult<()> {
     let provider = JsonProvider::new("./data").await?;
     
     // Create repositories
-    let users = Repository::<User>::new(provider.clone());
+    let users = Repository::<User, _>::new(provider.clone());
     let posts = RelationRepository::<Post, _>::new(provider.clone());
     
     // Register relations
@@ -831,5 +831,5 @@ pub struct User {
 ## Additional Resources
 
 - [README.md](../README.md) - Quick start guide
-- [plan.md](../plan.md) - Feature roadmap
+- [ARCHITECTURE.md](ARCHITECTURE.md) - Architecture overview
 - Examples in `examples/` directory
