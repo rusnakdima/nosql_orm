@@ -171,6 +171,10 @@ impl JsonProvider {
   }
 
   pub(crate) fn collection_path(&self, collection: &str) -> PathBuf {
+    let data_dir = self.base_dir.join("data");
+    if data_dir.is_dir() {
+      return data_dir.join(format!("{}.json", collection));
+    }
     self.base_dir.join(format!("{}.json", collection))
   }
 
