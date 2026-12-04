@@ -68,6 +68,9 @@ pub fn filter_to_doc(filter: &Filter) -> OrmResult<Document> {
       Ok(doc! { f: { "$regex": format!("^{}", escaped), "$options": "i" } })
     }
     Filter::And(filters) => {
+      if filters.is_empty() {
+        return Ok(doc! {});
+      }
       let mut docs = Vec::new();
       for f in filters {
         docs.push(Bson::Document(filter_to_doc(f)?));
@@ -75,6 +78,9 @@ pub fn filter_to_doc(filter: &Filter) -> OrmResult<Document> {
       Ok(doc! { "$and": docs })
     }
     Filter::Or(filters) => {
+      if filters.is_empty() {
+        return Ok(doc! {});
+      }
       let mut docs = Vec::new();
       for f in filters {
         docs.push(Bson::Document(filter_to_doc(f)?));

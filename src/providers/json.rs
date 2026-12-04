@@ -170,12 +170,16 @@ impl JsonProvider {
     }
   }
 
-  pub(crate) fn collection_path(&self, collection: &str) -> PathBuf {
+  fn collections_dir(&self) -> PathBuf {
     let data_dir = self.base_dir.join("data");
     if data_dir.is_dir() {
-      return data_dir.join(format!("{}.json", collection));
+      return data_dir;
     }
-    self.base_dir.join(format!("{}.json", collection))
+    self.base_dir.clone()
+  }
+
+  pub(crate) fn collection_path(&self, collection: &str) -> PathBuf {
+    self.collections_dir().join(format!("{}.json", collection))
   }
 
   async fn validated_collection_path(&self, collection: &str) -> OrmResult<PathBuf> {
@@ -739,7 +743,7 @@ impl SchemaIntrospection for JsonProvider {
   async fn list_collections(&self) -> OrmResult<Vec<CollectionMeta>> {
     let mut collections = Vec::new();
 
-    let mut entries = tokio::fs::read_dir(&self.base_dir).await?;
+    let mut entries = tokio::fs::read_dir(self.collections_dir()).await?;
     while let Some(entry) = entries.next_entry().await? {
       let path = entry.path();
       if path.is_file() {

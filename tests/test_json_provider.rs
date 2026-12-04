@@ -535,3 +535,21 @@ async fn test_find_many_with_lt_filter() {
     .unwrap();
   assert_eq!(results.len(), 2);
 }
+
+#[tokio::test]
+async fn introspection_uses_the_same_nested_directory_as_writes() {
+  use nosql_orm::provider::SchemaIntrospection;
+  let (provider, app) = create_test_provider().await;
+  fs::create_dir(app.path().join("data")).await.unwrap();
+  fs::write(app.path().join("manifest.json"), "{}")
+    .await
+    .unwrap();
+  provider
+    .insert("records", serde_json::json!({"id":"row"}))
+    .await
+    .unwrap();
+  let collections = provider.list_collections().await.unwrap();
+  assert_eq!(collections.len(), 1);
+  assert_eq!(collections[0].name, "records");
+  assert_eq!(collections[0].document_count, 1);
+}
