@@ -194,3 +194,34 @@ async fn mysql_row_to_json_handles_text_and_nulls() {
     .await
     .expect("drop test table");
 }
+
+#[cfg(feature = "sql-mysql")]
+#[ignore = "requires MYSQL_CONNECTION pointing to a disposable MySQL database"]
+#[tokio::test]
+async fn mysql_collection_names_and_counts_survive_database_specific_column_labels() {
+  use nosql_orm::prelude::SchemaIntrospection;
+  use nosql_orm::providers::sql::MySqlProvider;
+
+  let url = std::env::var("MYSQL_CONNECTION").expect("disposable database URL");
+  let provider = MySqlProvider::connect(url).await.expect("MySQL connection");
+  let table = format!("collection_probe_{}", uuid::Uuid::new_v4().simple());
+  provider
+    .execute_raw(&format!("CREATE TABLE {table} (id INT)"), vec![])
+    .await
+    .expect("create private fixture table");
+  provider
+    .execute_raw(&format!("INSERT INTO {table} VALUES (1), (2)"), vec![])
+    .await
+    .expect("seed fixture table");
+  let result = provider.list_collections().await;
+  provider
+    .drop_collection(&table)
+    .await
+    .expect("remove private fixture table");
+  let rows = result.expect("list collections");
+  let row = rows
+    .iter()
+    .find(|row| row.name == table)
+    .expect("SHOW TABLES name");
+  assert_eq!(row.document_count, 2);
+}

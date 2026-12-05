@@ -269,38 +269,23 @@ impl crate::providers::sql::SqlExecutor for MySqlProvider {
 #[async_trait]
 impl SchemaIntrospection for MySqlProvider {
   async fn list_collections(&self) -> OrmResult<Vec<CollectionMeta>> {
-    let sql = "SHOW TABLES";
-
     let mut conn = map_err_connection(self.pool.get_conn().await)?;
-    let rows: Vec<Row> = map_err_query(
-      map_err_query(conn.exec_iter(sql, ()).await)?
-        .collect()
-        .await,
-    )?;
-
-    let mut collections = Vec::new();
-    for row in rows {
-      let json = row::row_to_json_mysql(row);
-      let name = json.get("Tables_in_database").or_else(|| json.get(0));
-      match name {
-        Some(name_val) => {
-          let name_str = name_val.as_str().unwrap_or("").to_string();
-          let count_sql = format!(
-            "SELECT COUNT(*) FROM {}",
-            self.dialect.quote_identifier(&name_str)
-          );
-          let (count,): (i64,) =
-            map_err_query(conn.exec_first(&count_sql, ()).await)?.unwrap_or((0,));
-          collections.push(CollectionMeta {
-            name: name_str,
-            document_count: count as u64,
-            size_bytes: 0,
-            created_at: None,
-            updated_at: None,
-          });
-        }
-        None => continue,
-      }
+    let names: Vec<String> = map_err_query(conn.query("SHOW TABLES").await)?;
+    let mut collections = Vec::with_capacity(names.len());
+    for name in names {
+      let count_sql = format!(
+        "SELECT COUNT(*) FROM {}",
+        self.dialect.quote_identifier(&name)
+      );
+      let document_count: u64 = map_err_query(conn.query_first(count_sql).await)?
+        .ok_or_else(|| OrmError::Query(format!("COUNT(*) returned no row for '{name}'")))?;
+      collections.push(CollectionMeta {
+        name,
+        document_count,
+        size_bytes: 0,
+        created_at: None,
+        updated_at: None,
+      });
     }
     Ok(collections)
   }
