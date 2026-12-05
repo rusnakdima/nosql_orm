@@ -78,6 +78,7 @@ fn id_of(doc: &Value) -> Option<String> {
 pub struct JsonTreeProvider {
   base_dir: PathBuf,
   cache: Store,
+  strict_reads: bool,
 }
 
 impl JsonTreeProvider {
@@ -86,8 +87,34 @@ impl JsonTreeProvider {
     std::fs::create_dir_all(&base_dir).map_err(OrmError::Io)?;
     Ok(Self {
       base_dir,
+      strict_reads: false,
       cache: Arc::new(RwLock::new(HashMap::new())),
     })
+  }
+
+  pub fn new_strict(base_dir: impl AsRef<Path>) -> OrmResult<Self> {
+    let mut provider = Self::new(base_dir)?;
+    provider.strict_reads = true;
+    Ok(provider)
+  }
+
+  fn read_entries(&self, entries: std::fs::ReadDir, docs: &mut Vec<Value>) -> OrmResult<()> {
+    for entry in entries {
+      let result: OrmResult<()> = (|| {
+        let entry = entry?;
+        let path = entry.path();
+        if std::fs::metadata(&path)?.is_dir() {
+          self.read_entries(std::fs::read_dir(path)?, docs)?;
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+          docs.push(serde_json::from_slice(&std::fs::read(path)?)?);
+        }
+        Ok(())
+      })();
+      if self.strict_reads {
+        result?;
+      }
+    }
+    Ok(())
   }
 
   async fn ensure_loaded(&self, collection: &str) -> OrmResult<()> {
@@ -100,25 +127,12 @@ impl JsonTreeProvider {
     }
     let dir = collection_path(&self.base_dir, collection)?;
     let mut docs: Vec<Value> = Vec::new();
-    if dir.exists() {
-      // Walk recursively for *.json files.
-      fn walk(dir: &Path, out: &mut Vec<Value>) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-          for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-              walk(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
-              if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok(value) = serde_json::from_str::<Value>(&content) {
-                  out.push(value);
-                }
-              }
-            }
-          }
-        }
+    match std::fs::read_dir(&dir) {
+      Ok(entries) => self.read_entries(entries, &mut docs)?,
+      Err(error) if self.strict_reads && error.kind() != std::io::ErrorKind::NotFound => {
+        return Err(error.into())
       }
-      walk(&dir, &mut docs);
+      Err(_) => {}
     }
     let mut w = self.cache.write().await;
     w.insert(collection.to_string(), docs);
@@ -174,7 +188,21 @@ impl Storage for JsonTreeProvider {
         }
       }
     }
-    self.flush_document(collection, &doc).await?;
+    let id = get_document_id_string(&doc)?;
+    let path = doc_path(&self.base_dir, collection, &id)?;
+    let parent = path
+      .parent()
+      .ok_or_else(|| OrmError::InvalidInput(id.clone()))?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(tmp.as_file(), &doc)?;
+    tmp.persist_noclobber(path).map_err(|error| {
+      if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+        OrmError::Duplicate(format!("id={id}"))
+      } else {
+        OrmError::Io(error.error)
+      }
+    })?;
     let mut w = self.cache.write().await;
     let records = w.entry(collection.to_string()).or_default();
     records.push(doc.clone());

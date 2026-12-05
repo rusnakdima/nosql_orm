@@ -131,9 +131,10 @@ base64 = { version = "0.22" }
 ring = "0.17"
 nosql_orm_derive = { path = "nosql_orm_derive" }
 
+tempfile = "3"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
-tempfile = "3"
 proptest = "1"
 tracing-test = "0.2"
 parking_lot = "0.12"
