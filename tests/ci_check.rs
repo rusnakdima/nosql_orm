@@ -17,3 +17,47 @@ fn storage_trait_impl_for_json_tree() {
   fn check<P: nosql_orm::provider::Storage + Clone + Send + Sync + 'static>() {}
   check::<JsonTreeProvider>();
 }
+
+#[tokio::test]
+async fn strict_reads_report_malformed_records_and_preserve_legacy_reads() {
+  use nosql_orm::provider::Storage;
+  let root = tempfile::tempdir().unwrap();
+  let path = root.path().join("items");
+  std::fs::create_dir_all(&path).unwrap();
+  std::fs::write(path.join("broken.json"), "{").unwrap();
+  let legacy = JsonTreeProvider::new(root.path()).unwrap();
+  let strict = JsonTreeProvider::new_strict(root.path()).unwrap();
+  assert!(legacy.find_all("items").await.unwrap().is_empty());
+  assert!(strict.find_all("items").await.is_err());
+}
+
+#[tokio::test]
+async fn stale_writer_cannot_replace_an_insert_or_forget_a_failed_delete() {
+  use nosql_orm::{error::OrmError, provider::Storage};
+  use serde_json::json;
+  let root = tempfile::tempdir().unwrap();
+  let first = JsonTreeProvider::new_strict(root.path()).unwrap();
+  let second = JsonTreeProvider::new_strict(root.path()).unwrap();
+  assert!(second.find_all("items").await.unwrap().is_empty());
+  let original = json!({"id":"one","value":1});
+  first.insert("items", original.clone()).await.unwrap();
+  assert!(matches!(
+    second.insert("items", json!({"id":"one","value":2})).await,
+    Err(OrmError::Duplicate(_))
+  ));
+  let path = root.path().join("items/one.json");
+  assert_eq!(
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
+    original
+  );
+  std::fs::remove_file(&path).unwrap();
+  std::fs::create_dir(&path).unwrap();
+  assert!(matches!(
+    first.delete("items", "one").await,
+    Err(OrmError::Io(_))
+  ));
+  assert_eq!(
+    first.find_by_id("items", "one").await.unwrap(),
+    Some(original)
+  );
+}

@@ -135,28 +135,31 @@ impl JsonTreeProvider {
       Err(_) => {}
     }
     let mut w = self.cache.write().await;
-    w.insert(collection.to_string(), docs);
+    w.entry(collection.to_string()).or_insert(docs);
     Ok(())
   }
 
-  async fn flush_document(&self, collection: &str, doc: &Value) -> OrmResult<()> {
+  fn store_document(&self, collection: &str, doc: &Value, insert: bool) -> OrmResult<()> {
     let id = get_document_id_string(doc)?;
     let path = doc_path(&self.base_dir, collection, &id)?;
-    if let Some(parent) = path.parent() {
-      std::fs::create_dir_all(parent).map_err(OrmError::Io)?;
-    }
-    let content = serde_json::to_string_pretty(doc).map_err(OrmError::Serialization)?;
-    // atomic write
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, content).map_err(OrmError::Io)?;
-    std::fs::rename(&tmp, &path).map_err(OrmError::Io)?;
-    Ok(())
-  }
-
-  async fn remove_document_file(&self, collection: &str, id: &str) -> OrmResult<()> {
-    let path = doc_path(&self.base_dir, collection, id)?;
-    if path.exists() {
-      let _ = std::fs::remove_file(&path);
+    let parent = path
+      .parent()
+      .ok_or_else(|| OrmError::InvalidInput(id.clone()))?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(tmp.as_file(), doc)?;
+    if insert {
+      tmp.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+          OrmError::Duplicate(format!("id={id}"))
+        } else {
+          OrmError::Io(error.error)
+        }
+      })?;
+    } else {
+      tmp
+        .persist(path)
+        .map_err(|error| OrmError::Io(error.error))?;
     }
     Ok(())
   }
@@ -188,21 +191,7 @@ impl Storage for JsonTreeProvider {
         }
       }
     }
-    let id = get_document_id_string(&doc)?;
-    let path = doc_path(&self.base_dir, collection, &id)?;
-    let parent = path
-      .parent()
-      .ok_or_else(|| OrmError::InvalidInput(id.clone()))?;
-    std::fs::create_dir_all(parent)?;
-    let tmp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(tmp.as_file(), &doc)?;
-    tmp.persist_noclobber(path).map_err(|error| {
-      if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-        OrmError::Duplicate(format!("id={id}"))
-      } else {
-        OrmError::Io(error.error)
-      }
-    })?;
+    self.store_document(collection, &doc, true)?;
     let mut w = self.cache.write().await;
     let records = w.entry(collection.to_string()).or_default();
     records.push(doc.clone());
@@ -276,7 +265,7 @@ impl Storage for JsonTreeProvider {
         return Err(OrmError::NotFound(format!("{}/{}", collection, id)));
       }
     }
-    self.flush_document(collection, &doc).await?;
+    self.store_document(collection, &doc, false)?;
     let mut w = self.cache.write().await;
     let records = w
       .get_mut(collection)
@@ -311,20 +300,23 @@ impl Storage for JsonTreeProvider {
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
     self.ensure_loaded(collection).await?;
-    let removed = {
-      let mut w = self.cache.write().await;
-      let records = match w.get_mut(collection) {
-        Some(r) => r,
-        None => return Ok(false),
-      };
-      let before = records.len();
-      records.retain(|r| id_of(r).as_deref() != Some(id));
-      records.len() < before
+    let mut cache = self.cache.write().await;
+    let Some(records) = cache.get_mut(collection) else {
+      return Ok(false);
     };
-    if removed {
-      self.remove_document_file(collection, id).await?;
+    if !records
+      .iter()
+      .any(|record| id_of(record).as_deref() == Some(id))
+    {
+      return Ok(false);
     }
-    Ok(removed)
+    match std::fs::remove_file(doc_path(&self.base_dir, collection, id)?) {
+      Ok(()) => {}
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) => return Err(error.into()),
+    }
+    records.retain(|record| id_of(record).as_deref() != Some(id));
+    Ok(true)
   }
 
   async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64> {
