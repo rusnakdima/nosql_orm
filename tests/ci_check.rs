@@ -61,3 +61,24 @@ async fn stale_writer_cannot_replace_an_insert_or_forget_a_failed_delete() {
     Some(original)
   );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tree_writes_preserve_normal_creation_mode_and_ignore_non_record_links() {
+  use nosql_orm::provider::Storage;
+  use std::os::unix::fs::{symlink, PermissionsExt};
+  let root = tempfile::tempdir().unwrap();
+  let dir = root.path().join("items");
+  std::fs::create_dir(&dir).unwrap();
+  let reference = dir.join("reference");
+  std::fs::write(&reference, "").unwrap();
+  symlink(dir.join("absent"), dir.join("unrelated")).unwrap();
+  let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+  let provider = JsonTreeProvider::new_strict(root.path()).unwrap();
+  assert!(provider.find_all("items").await.unwrap().is_empty());
+  let doc = serde_json::json!({"id":"one"});
+  provider.insert("items", doc.clone()).await.unwrap();
+  assert_eq!(mode(&dir.join("one.json")), mode(&reference));
+  provider.update("items", "one", doc).await.unwrap();
+  assert_eq!(mode(&dir.join("one.json")), mode(&reference));
+}

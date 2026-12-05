@@ -103,7 +103,8 @@ impl JsonTreeProvider {
       let result: OrmResult<()> = (|| {
         let entry = entry?;
         let path = entry.path();
-        if std::fs::metadata(&path)?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
           self.read_entries(std::fs::read_dir(path)?, docs)?;
         } else if path.extension().is_some_and(|ext| ext == "json") {
           docs.push(serde_json::from_slice(&std::fs::read(path)?)?);
@@ -146,7 +147,15 @@ impl JsonTreeProvider {
       .parent()
       .ok_or_else(|| OrmError::InvalidInput(id.clone()))?;
     std::fs::create_dir_all(parent)?;
-    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+      use std::os::unix::fs::PermissionsExt;
+      let mut builder = builder;
+      builder.permissions(std::fs::Permissions::from_mode(0o666));
+      builder
+    };
+    let tmp = builder.tempfile_in(parent)?;
     serde_json::to_writer_pretty(tmp.as_file(), doc)?;
     if insert {
       tmp.persist_noclobber(path).map_err(|error| {
