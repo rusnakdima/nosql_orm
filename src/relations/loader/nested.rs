@@ -45,14 +45,10 @@ pub async fn load_recursive<P: Storage>(
         return true;
       }
     }
-    if doc
+    doc
       .get(first_segment)
       .and_then(|v| v.as_object())
       .is_some_and(|obj| obj.get("_collection").is_some())
-    {
-      return true;
-    }
-    false
   });
 
   if !children_already_loaded {
