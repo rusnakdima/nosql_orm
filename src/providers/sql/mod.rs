@@ -1,8 +1,12 @@
+pub mod adapter;
 pub mod common;
 pub mod executor;
 pub mod row;
 pub mod utils;
 
+pub use adapter::{
+  MySqlDialect, PostgresDialect, SqlDialectStrategy, SqlStorageAdapter, SqliteDialect,
+};
 pub use executor::SqlExecutor;
 
 #[cfg(feature = "sql-sqlite")]

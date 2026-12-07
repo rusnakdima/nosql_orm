@@ -4,6 +4,9 @@ use crate::provider::{
   IndexInfo, ProviderConfig, RawResult, SavepointControl, SchemaIntrospection, Storage,
   TransactionControl, TransactionId,
 };
+use crate::providers::sql::adapter::{
+  build_select_for, health_check_details, PostgresDialect, SqlStorageAdapter,
+};
 use crate::providers::sql::common::SqlProviderHelpers;
 use crate::providers::sql::row;
 use crate::providers::sql::utils::{statement_kind, StatementKind};
@@ -19,11 +22,9 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub struct PostgresProvider {
   pool: Pool,
-  dialect: SqlDialect,
-  query_builder: SqlQueryBuilder,
-  // Transaction state: (transaction_id, client). None when no transaction active.
-  // Uses Arc<Mutex> for shared mutable state across clones.
-  transaction_state: std::sync::Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+  // Dialect, query builder and transaction state come from the shared
+  // adapter; this provider owns the pool and the per-transaction client.
+  adapter: SqlStorageAdapter<PostgresDialect>,
   tx_connection: std::sync::Arc<tokio::sync::Mutex<Option<deadpool_postgres::Object>>>,
 }
 
@@ -46,9 +47,7 @@ impl PostgresProvider {
 
     Ok(Self {
       pool,
-      dialect: SqlDialect::PostgreSQL,
-      query_builder: SqlQueryBuilder::new(SqlDialect::PostgreSQL),
-      transaction_state: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+      adapter: SqlStorageAdapter::new(),
       tx_connection: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
     })
   }
@@ -58,11 +57,11 @@ impl PostgresProvider {
   }
 
   pub fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 
   pub fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
   }
 
   pub async fn build_select(
@@ -74,27 +73,29 @@ impl PostgresProvider {
     limit: Option<u32>,
     offset: Option<u64>,
   ) -> OrmResult<String> {
-    crate::sql::introspection::build_select(
-      self,
-      &self.query_builder,
-      table,
-      filter,
-      projection,
-      order_by,
-      limit,
-      offset,
-    )
-    .await
+    build_select_for(self, table, filter, projection, order_by, limit, offset).await
   }
 }
 
 impl SqlProviderHelpers for PostgresProvider {
   fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 
   fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
+  }
+
+  fn quote_identifier(&self, name: &str) -> String {
+    self.adapter.quote_identifier(name)
+  }
+
+  fn placeholder(&self, index: usize) -> String {
+    self.adapter.placeholder(index)
+  }
+
+  fn returning_clause(&self) -> &'static str {
+    self.adapter.returning_clause()
   }
 }
 
@@ -243,7 +244,7 @@ impl SchemaIntrospection for PostgresProvider {
       let name: String = row.get("table_name");
       let count_sql = format!(
         "SELECT COUNT(*) FROM {}",
-        self.dialect.quote_identifier(&name)
+        self.adapter.quote_identifier(&name)
       );
       let count_row = map_err_query(client.query_one(&count_sql, &[]).await)?;
       let count: i64 = count_row.get(0);
@@ -293,11 +294,11 @@ impl SchemaIntrospection for PostgresProvider {
   async fn get_collection_stats(&self, collection: &str) -> OrmResult<CollectionStats> {
     let count_sql = format!(
       "SELECT COUNT(*) FROM {}",
-      self.dialect.quote_identifier(collection)
+      self.adapter.quote_identifier(collection)
     );
     let size_sql = format!(
       "SELECT pg_total_relation_size('{}')",
-      self.dialect.quote_identifier(collection)
+      self.adapter.quote_identifier(collection)
     );
 
     let client = map_err_connection(self.pool.get().await)?;
@@ -476,47 +477,44 @@ impl AdminCommands for PostgresProvider {
   async fn health_check_detailed(&self) -> OrmResult<ConnectionHealth> {
     let healthy = self.health_check().await?;
     let server_version = self.get_server_version().await?;
-    Ok(ConnectionHealth {
-      healthy,
-      latency_ms: None,
-      server_version: Some(server_version),
-      connected_at: None,
-      pool_stats: None,
-    })
+    Ok(health_check_details(healthy, server_version))
   }
 }
 
 #[async_trait]
 impl TransactionControl for PostgresProvider {
   async fn begin_transaction(&self) -> OrmResult<TransactionId> {
-    let mut state = self.transaction_state.lock().await;
-    if state.is_some() {
-      return Err(OrmError::Transaction(
-        "A transaction is already active".to_string(),
-      ));
+    let id = self
+      .adapter
+      .reserve_transaction("A transaction is already active")
+      .await?;
+
+    // Acquire a dedicated connection and run BEGIN on it. If either step
+    // fails the reserved state must be released again.
+    let begun = async {
+      let client = map_err_connection(self.pool.get().await)?;
+      client
+        .execute("BEGIN", &[])
+        .await
+        .map_err(|e| OrmError::Transaction(format!("Failed to begin transaction: {}", e)))?;
+      Ok::<_, OrmError>(client)
     }
-    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
+    .await;
 
-    // Acquire a dedicated connection from the pool
-    let client = map_err_connection(self.pool.get().await)?;
-    // Execute BEGIN
-    client
-      .execute("BEGIN", &[])
-      .await
-      .map_err(|e| OrmError::Transaction(format!("Failed to begin transaction: {}", e)))?;
-
-    *self.tx_connection.lock().await = Some(client);
-    *state = Some(id.clone());
-    Ok(id)
+    match begun {
+      Ok(client) => {
+        *self.tx_connection.lock().await = Some(client);
+        Ok(id)
+      }
+      Err(err) => {
+        self.adapter.clear_transaction().await;
+        Err(err)
+      }
+    }
   }
 
   async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    let mut state = self.transaction_state.lock().await;
-    match state.as_ref() {
-      Some(active_id) if active_id == &id => {}
-      Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-      None => return Err(OrmError::Transaction("No active transaction".to_string())),
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     // Execute COMMIT on the dedicated connection
     let mut tx_conn = self.tx_connection.lock().await;
@@ -527,17 +525,12 @@ impl TransactionControl for PostgresProvider {
         .map_err(|e| OrmError::Transaction(format!("Failed to commit: {}", e)))?;
     }
     *tx_conn = None;
-    *state = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    let mut state = self.transaction_state.lock().await;
-    match state.as_ref() {
-      Some(active_id) if active_id == &id => {}
-      Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-      None => return Err(OrmError::Transaction("No active transaction".to_string())),
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     let mut tx_conn = self.tx_connection.lock().await;
     if let Some(client) = tx_conn.as_mut() {
@@ -547,12 +540,12 @@ impl TransactionControl for PostgresProvider {
         .map_err(|e| OrmError::Transaction(format!("Failed to rollback: {}", e)))?;
     }
     *tx_conn = None;
-    *state = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn is_transaction_active(&self) -> OrmResult<bool> {
-    Ok(self.transaction_state.lock().await.is_some())
+    Ok(self.adapter.is_transaction_active().await)
   }
 }
 

@@ -4,6 +4,9 @@ use crate::provider::{
   IndexInfo, ProviderConfig, RawResult, SavepointControl, SchemaIntrospection, TransactionControl,
   TransactionId,
 };
+use crate::providers::sql::adapter::{
+  build_select_for, health_check_details, MySqlDialect, SqlStorageAdapter,
+};
 use crate::providers::sql::common::SqlProviderHelpers;
 use crate::providers::sql::row;
 use crate::query::{Filter, OrderBy, Projection};
@@ -19,9 +22,9 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone)]
 pub struct MySqlProvider {
   pool: Pool,
-  dialect: SqlDialect,
-  query_builder: SqlQueryBuilder,
-  transaction_state: std::sync::Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+  // Dialect, query builder and transaction state come from the shared
+  // adapter; this provider owns the pool and the per-transaction connection.
+  adapter: SqlStorageAdapter<MySqlDialect>,
   tx_connection: std::sync::Arc<tokio::sync::Mutex<Option<mysql_async::Conn>>>,
 }
 
@@ -35,9 +38,7 @@ impl MySqlProvider {
 
     Ok(Self {
       pool,
-      dialect: SqlDialect::MySQL,
-      query_builder: SqlQueryBuilder::new(SqlDialect::MySQL),
-      transaction_state: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+      adapter: SqlStorageAdapter::new(),
       tx_connection: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
     })
   }
@@ -49,7 +50,7 @@ impl MySqlProvider {
   pub async fn list_mysql_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
     let sql = format!(
       "SHOW INDEX FROM {}",
-      self.dialect.quote_identifier(collection)
+      self.adapter.quote_identifier(collection)
     );
 
     let mut conn = map_err_connection(self.pool.get_conn().await)?;
@@ -110,7 +111,7 @@ impl MySqlProvider {
   }
 
   pub fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
   }
 
   pub async fn build_select(
@@ -122,31 +123,33 @@ impl MySqlProvider {
     limit: Option<u32>,
     offset: Option<u64>,
   ) -> OrmResult<String> {
-    crate::sql::introspection::build_select(
-      self,
-      &self.query_builder,
-      table,
-      filter,
-      projection,
-      order_by,
-      limit,
-      offset,
-    )
-    .await
+    build_select_for(self, table, filter, projection, order_by, limit, offset).await
   }
 
   pub fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 }
 
 impl SqlProviderHelpers for MySqlProvider {
   fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 
   fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
+  }
+
+  fn quote_identifier(&self, name: &str) -> String {
+    self.adapter.quote_identifier(name)
+  }
+
+  fn placeholder(&self, index: usize) -> String {
+    self.adapter.placeholder(index)
+  }
+
+  fn returning_clause(&self) -> &'static str {
+    self.adapter.returning_clause()
   }
 }
 
@@ -275,7 +278,7 @@ impl SchemaIntrospection for MySqlProvider {
     for name in names {
       let count_sql = format!(
         "SELECT COUNT(*) FROM {}",
-        self.dialect.quote_identifier(&name)
+        self.adapter.quote_identifier(&name)
       );
       let document_count: u64 = map_err_query(conn.query_first(count_sql).await)?
         .ok_or_else(|| OrmError::Query(format!("COUNT(*) returned no row for '{name}'")))?;
@@ -291,7 +294,7 @@ impl SchemaIntrospection for MySqlProvider {
   }
 
   async fn describe_collection(&self, collection: &str) -> OrmResult<CollectionSchema> {
-    let sql = format!("DESCRIBE {}", self.dialect.quote_identifier(collection));
+    let sql = format!("DESCRIBE {}", self.adapter.quote_identifier(collection));
 
     let mut conn = map_err_connection(self.pool.get_conn().await)?;
     let rows: Vec<Row> = map_err_query(
@@ -338,7 +341,7 @@ impl SchemaIntrospection for MySqlProvider {
   async fn get_collection_stats(&self, collection: &str) -> OrmResult<CollectionStats> {
     let count_sql = format!(
       "SELECT COUNT(*) FROM {}",
-      self.dialect.quote_identifier(collection)
+      self.adapter.quote_identifier(collection)
     );
     let size_sql =
       "SELECT (data_length + index_length) FROM information_schema.tables WHERE table_name = ?";
@@ -491,13 +494,7 @@ impl AdminCommands for MySqlProvider {
   async fn health_check_detailed(&self) -> OrmResult<ConnectionHealth> {
     let healthy = self.health_check().await?;
     let server_version = self.get_server_version().await?;
-    Ok(ConnectionHealth {
-      healthy,
-      latency_ms: None,
-      server_version: Some(server_version),
-      connected_at: None,
-      pool_stats: None,
-    })
+    Ok(health_check_details(healthy, server_version))
   }
 }
 
@@ -507,58 +504,56 @@ impl AdminCommands for MySqlProvider {
 #[async_trait]
 impl TransactionControl for MySqlProvider {
   async fn begin_transaction(&self) -> OrmResult<TransactionId> {
-    let mut state = self.transaction_state.lock().await;
-    if state.is_some() {
-      return Err(OrmError::Transaction(
-        "A transaction is already active".to_string(),
-      ));
+    let id = self
+      .adapter
+      .reserve_transaction("A transaction is already active")
+      .await?;
+
+    let begun = async {
+      let mut conn = map_err_connection(self.pool.get_conn().await)?;
+      map_err_query(conn.query_drop("START TRANSACTION").await)?;
+      Ok::<_, OrmError>(conn)
     }
-    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
+    .await;
 
-    let mut conn = map_err_connection(self.pool.get_conn().await)?;
-    map_err_query(conn.query_drop("START TRANSACTION").await)?;
-
-    *self.tx_connection.lock().await = Some(conn);
-    *state = Some(id.clone());
-    Ok(id)
+    match begun {
+      Ok(conn) => {
+        *self.tx_connection.lock().await = Some(conn);
+        Ok(id)
+      }
+      Err(err) => {
+        self.adapter.clear_transaction().await;
+        Err(err)
+      }
+    }
   }
 
   async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    let mut state = self.transaction_state.lock().await;
-    match state.as_ref() {
-      Some(active_id) if active_id == &id => {}
-      Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-      None => return Err(OrmError::Transaction("No active transaction".to_string())),
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     let mut tx_conn = self.tx_connection.lock().await;
     if let Some(conn) = tx_conn.as_mut() {
       map_err_query(conn.query_drop("COMMIT").await)?;
     }
     *tx_conn = None;
-    *state = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    let mut state = self.transaction_state.lock().await;
-    match state.as_ref() {
-      Some(active_id) if active_id == &id => {}
-      Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-      None => return Err(OrmError::Transaction("No active transaction".to_string())),
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     let mut tx_conn = self.tx_connection.lock().await;
     if let Some(conn) = tx_conn.as_mut() {
       map_err_query(conn.query_drop("ROLLBACK").await)?;
     }
     *tx_conn = None;
-    *state = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn is_transaction_active(&self) -> OrmResult<bool> {
-    Ok(self.transaction_state.lock().await.is_some())
+    Ok(self.adapter.is_transaction_active().await)
   }
 }
 

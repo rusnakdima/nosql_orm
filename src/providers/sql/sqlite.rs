@@ -4,6 +4,9 @@ use crate::provider::{
   IndexInfo, ProviderConfig, RawResult, SavepointControl, SchemaIntrospection, Storage,
   TransactionControl, TransactionId,
 };
+use crate::providers::sql::adapter::{
+  build_select_for, health_check_details, SqlStorageAdapter, SqliteDialect,
+};
 use crate::providers::sql::common::SqlProviderHelpers;
 use crate::providers::sql::row;
 use crate::query::{Filter, OrderBy, Projection};
@@ -19,9 +22,9 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct SqliteProvider {
   conn: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
-  dialect: SqlDialect,
-  query_builder: SqlQueryBuilder,
-  transaction_manager: Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+  // Dialect, query builder and transaction state are not SQLite-specific:
+  // they live in the shared adapter; this provider owns only the connection.
+  adapter: SqlStorageAdapter<SqliteDialect>,
 }
 
 impl SqliteProvider {
@@ -50,9 +53,7 @@ impl SqliteProvider {
 
     Ok(Self {
       conn: Arc::new(tokio::sync::Mutex::new(conn)),
-      dialect: SqlDialect::SQLite,
-      query_builder: SqlQueryBuilder::new(SqlDialect::SQLite),
-      transaction_manager: Arc::new(tokio::sync::Mutex::new(None)),
+      adapter: SqlStorageAdapter::new(),
     })
   }
 
@@ -61,11 +62,11 @@ impl SqliteProvider {
   }
 
   pub fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 
   pub fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
   }
 
   pub async fn build_select(
@@ -77,17 +78,7 @@ impl SqliteProvider {
     limit: Option<u32>,
     offset: Option<u64>,
   ) -> OrmResult<String> {
-    crate::sql::introspection::build_select(
-      self,
-      &self.query_builder,
-      table,
-      filter,
-      projection,
-      order_by,
-      limit,
-      offset,
-    )
-    .await
+    build_select_for(self, table, filter, projection, order_by, limit, offset).await
   }
 
   async fn with_connection<R, F>(&self, f: F) -> OrmResult<R>
@@ -106,7 +97,7 @@ impl SqliteProvider {
   }
 
   async fn list_sqlite_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
-    let dialect = self.dialect;
+    let dialect = self.adapter.dialect();
     let table = collection.to_string();
     self
       .with_connection(move |conn_guard| {
@@ -176,18 +167,30 @@ fn to_sqlite_param(value: &Value) -> rusqlite::types::Value {
 
 impl SqlProviderHelpers for SqliteProvider {
   fn dialect(&self) -> SqlDialect {
-    self.dialect
+    self.adapter.dialect()
   }
 
   fn query_builder(&self) -> &SqlQueryBuilder {
-    &self.query_builder
+    self.adapter.query_builder()
+  }
+
+  fn quote_identifier(&self, name: &str) -> String {
+    self.adapter.quote_identifier(name)
+  }
+
+  fn placeholder(&self, index: usize) -> String {
+    self.adapter.placeholder(index)
+  }
+
+  fn returning_clause(&self) -> &'static str {
+    self.adapter.returning_clause()
   }
 }
 
 #[async_trait]
 impl TableIntrospector for SqliteProvider {
   async fn table_columns(&self, table: &str) -> OrmResult<Vec<String>> {
-    let dialect = self.dialect;
+    let dialect = self.adapter.dialect();
     let table = table.to_string();
     self
       .with_connection(move |conn_guard| {
@@ -274,7 +277,7 @@ impl SchemaIntrospection for SqliteProvider {
   }
 
   async fn describe_collection(&self, collection: &str) -> OrmResult<CollectionSchema> {
-    let dialect = self.dialect;
+    let dialect = self.adapter.dialect();
     let collection = collection.to_string();
     self
       .with_connection(move |conn_guard| {
@@ -463,13 +466,7 @@ impl AdminCommands for SqliteProvider {
   async fn health_check_detailed(&self) -> OrmResult<ConnectionHealth> {
     let healthy = self.health_check().await?;
     let server_version = self.get_server_version().await?;
-    Ok(ConnectionHealth {
-      healthy,
-      latency_ms: None,
-      server_version: Some(server_version),
-      connected_at: None,
-      pool_stats: None,
-    })
+    Ok(health_check_details(healthy, server_version))
   }
 }
 
@@ -480,16 +477,10 @@ impl AdminCommands for SqliteProvider {
 #[async_trait]
 impl TransactionControl for SqliteProvider {
   async fn begin_transaction(&self) -> OrmResult<TransactionId> {
-    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
-    {
-      let mut guard = self.transaction_manager.lock().await;
-      if guard.is_some() {
-        return Err(OrmError::Transaction(
-          "Transaction already active".to_string(),
-        ));
-      }
-      *guard = Some(id.clone());
-    }
+    let id = self
+      .adapter
+      .reserve_transaction("Transaction already active")
+      .await?;
 
     let result = self
       .with_connection(move |conn_guard| {
@@ -498,21 +489,14 @@ impl TransactionControl for SqliteProvider {
       })
       .await;
     if result.is_err() {
-      *self.transaction_manager.lock().await = None;
+      self.adapter.clear_transaction().await;
     }
     result?;
     Ok(id)
   }
 
   async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    {
-      let guard = self.transaction_manager.lock().await;
-      match guard.as_ref() {
-        Some(active_id) if active_id == &id => {}
-        Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-        None => return Err(OrmError::Transaction("No active transaction".to_string())),
-      }
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     self
       .with_connection(move |conn_guard| {
@@ -520,19 +504,12 @@ impl TransactionControl for SqliteProvider {
         Ok(())
       })
       .await?;
-    *self.transaction_manager.lock().await = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    {
-      let guard = self.transaction_manager.lock().await;
-      match guard.as_ref() {
-        Some(active_id) if active_id == &id => {}
-        Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-        None => return Err(OrmError::Transaction("No active transaction".to_string())),
-      }
-    }
+    self.adapter.validate_transaction(&id).await?;
 
     self
       .with_connection(move |conn_guard| {
@@ -540,12 +517,12 @@ impl TransactionControl for SqliteProvider {
         Ok(())
       })
       .await?;
-    *self.transaction_manager.lock().await = None;
+    self.adapter.clear_transaction().await;
     Ok(())
   }
 
   async fn is_transaction_active(&self) -> OrmResult<bool> {
-    Ok(self.transaction_manager.lock().await.is_some())
+    Ok(self.adapter.is_transaction_active().await)
   }
 }
 
@@ -555,7 +532,7 @@ impl TransactionControl for SqliteProvider {
 impl SavepointControl for SqliteProvider {
   async fn savepoint(&self, name: &str) -> OrmResult<()> {
     crate::provider::validate_savepoint_name(name)?;
-    if self.transaction_manager.lock().await.is_none() {
+    if !self.adapter.is_transaction_active().await {
       return Err(OrmError::Transaction("no active transaction".to_string()));
     }
     let sql = format!("SAVEPOINT {}", name);
@@ -570,7 +547,7 @@ impl SavepointControl for SqliteProvider {
 
   async fn release_savepoint(&self, name: &str) -> OrmResult<()> {
     crate::provider::validate_savepoint_name(name)?;
-    if self.transaction_manager.lock().await.is_none() {
+    if !self.adapter.is_transaction_active().await {
       return Err(OrmError::Transaction("no active transaction".to_string()));
     }
     let sql = format!("RELEASE SAVEPOINT {}", name);
@@ -585,7 +562,7 @@ impl SavepointControl for SqliteProvider {
 
   async fn rollback_to_savepoint(&self, name: &str) -> OrmResult<()> {
     crate::provider::validate_savepoint_name(name)?;
-    if self.transaction_manager.lock().await.is_none() {
+    if !self.adapter.is_transaction_active().await {
       return Err(OrmError::Transaction("no active transaction".to_string()));
     }
     let sql = format!("ROLLBACK TO SAVEPOINT {}", name);
