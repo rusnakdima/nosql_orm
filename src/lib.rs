@@ -3,6 +3,7 @@ pub mod aggregation;
 pub mod batch;
 pub mod cascade;
 pub mod constraints;
+pub mod document;
 #[cfg(feature = "embedded")]
 pub mod embedded;
 pub mod entity;
@@ -36,6 +37,7 @@ pub mod validators;
 pub mod vector_search;
 
 pub use batch::BatchResult;
+pub use document::JsonDocumentStore;
 pub use cdc::{ChangeCaptureStorage, ChangeEvent, ChangeOp};
 pub use encryption::{EncryptedStorage, EnvKeyProvider, KeyProvider, StaticKeyProvider};
 pub use model_helper::{ModelHelper, WithValidation};
@@ -71,40 +73,19 @@ pub use providers::sql::MssqlProvider;
 #[cfg(feature = "sql-oracle")]
 pub use providers::sql::OracleProvider;
 
-#[cfg(feature = "cassandra")]
-pub use new_providers::CassandraProvider;
 #[cfg(feature = "couchdb")]
 pub use new_providers::CouchDbProvider;
-#[cfg(feature = "couchbase")]
-pub use new_providers::CouchbaseProvider;
 #[cfg(feature = "dynamodb")]
 pub use new_providers::DynamoDbProvider;
 #[cfg(feature = "elasticsearch")]
 pub use new_providers::ElasticsearchProvider;
 #[cfg(feature = "etcd")]
 pub use new_providers::EtcdProvider;
-#[cfg(feature = "firestore")]
-pub use new_providers::FirestoreProvider;
 #[cfg(feature = "influxdb")]
 pub use new_providers::InfluxDbProvider;
-#[cfg(feature = "neo4j")]
-pub use new_providers::Neo4jProvider;
 
-#[cfg(feature = "graphql")]
-pub use new_providers::GraphQLProvider;
-
-#[cfg(feature = "chroma")]
-pub use new_providers::ChromaProvider;
-#[cfg(feature = "milvus")]
-pub use new_providers::MilvusProvider;
-#[cfg(feature = "pinecone")]
-pub use new_providers::PineconeProvider;
-#[cfg(feature = "qdrant")]
-pub use new_providers::QdrantProvider;
 #[cfg(feature = "redis-vector")]
 pub use new_providers::RedisVectorProvider;
-#[cfg(feature = "weaviate")]
-pub use new_providers::WeaviateProvider;
 
 #[cfg(feature = "query_cache")]
 pub mod cache;

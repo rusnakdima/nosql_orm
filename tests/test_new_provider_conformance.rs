@@ -1,10 +1,12 @@
 // Compile-time conformance checks for the feature-gated providers.
 //
-// Each provider alias must implement the same trait set as the provider it
+// Each provider must implement the same trait set as the provider it
 // reuses: `Storage`, `SchemaIntrospection`, `AdminCommands` and
 // `TransactionControl`. The checks are `#[cfg(feature = "...")]` so the
 // default build stays green and `cargo test --all-features` proves every
-// alias compiles against the contract.
+// provider compiles against the contract. The former Mongo/Json type
+// aliases (couchbase/firestore/neo4j/cassandra/pinecone/weaviate/milvus/
+// qdrant/chroma/graphql) were removed 2026-12-13 (nosql_orm:task:M1).
 
 #[cfg(any(
   feature = "sql-mssql",
@@ -12,20 +14,10 @@
   feature = "sql-duckdb",
   feature = "sql-clickhouse",
   feature = "couchdb",
-  feature = "couchbase",
   feature = "dynamodb",
-  feature = "firestore",
   feature = "elasticsearch",
-  feature = "neo4j",
   feature = "influxdb",
-  feature = "cassandra",
   feature = "etcd",
-  feature = "graphql",
-  feature = "pinecone",
-  feature = "weaviate",
-  feature = "milvus",
-  feature = "qdrant",
-  feature = "chroma",
   feature = "redis-vector",
 ))]
 use nosql_orm::provider::{AdminCommands, SchemaIntrospection, Storage, TransactionControl};
@@ -36,20 +28,10 @@ use nosql_orm::provider::{AdminCommands, SchemaIntrospection, Storage, Transacti
   feature = "sql-duckdb",
   feature = "sql-clickhouse",
   feature = "couchdb",
-  feature = "couchbase",
   feature = "dynamodb",
-  feature = "firestore",
   feature = "elasticsearch",
-  feature = "neo4j",
   feature = "influxdb",
-  feature = "cassandra",
   feature = "etcd",
-  feature = "graphql",
-  feature = "pinecone",
-  feature = "weaviate",
-  feature = "milvus",
-  feature = "qdrant",
-  feature = "chroma",
   feature = "redis-vector",
 ))]
 fn assert_contract<P>()
@@ -88,22 +70,10 @@ fn couchdb_provider_satisfies_contract() {
   assert_contract::<nosql_orm::CouchDbProvider>();
 }
 
-#[cfg(feature = "couchbase")]
-#[test]
-fn couchbase_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::CouchbaseProvider>();
-}
-
 #[cfg(feature = "dynamodb")]
 #[test]
 fn dynamodb_provider_satisfies_contract() {
   assert_contract::<nosql_orm::DynamoDbProvider>();
-}
-
-#[cfg(feature = "firestore")]
-#[test]
-fn firestore_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::FirestoreProvider>();
 }
 
 #[cfg(feature = "elasticsearch")]
@@ -112,64 +82,16 @@ fn elasticsearch_provider_satisfies_contract() {
   assert_contract::<nosql_orm::ElasticsearchProvider>();
 }
 
-#[cfg(feature = "neo4j")]
-#[test]
-fn neo4j_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::Neo4jProvider>();
-}
-
 #[cfg(feature = "influxdb")]
 #[test]
 fn influxdb_provider_satisfies_contract() {
   assert_contract::<nosql_orm::InfluxDbProvider>();
 }
 
-#[cfg(feature = "cassandra")]
-#[test]
-fn cassandra_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::CassandraProvider>();
-}
-
 #[cfg(feature = "etcd")]
 #[test]
 fn etcd_provider_satisfies_contract() {
   assert_contract::<nosql_orm::EtcdProvider>();
-}
-
-#[cfg(feature = "graphql")]
-#[test]
-fn graphql_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::GraphQLProvider>();
-}
-
-#[cfg(feature = "pinecone")]
-#[test]
-fn pinecone_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::PineconeProvider>();
-}
-
-#[cfg(feature = "weaviate")]
-#[test]
-fn weaviate_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::WeaviateProvider>();
-}
-
-#[cfg(feature = "milvus")]
-#[test]
-fn milvus_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::MilvusProvider>();
-}
-
-#[cfg(feature = "qdrant")]
-#[test]
-fn qdrant_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::QdrantProvider>();
-}
-
-#[cfg(feature = "chroma")]
-#[test]
-fn chroma_provider_satisfies_contract() {
-  assert_contract::<nosql_orm::ChromaProvider>();
 }
 
 #[cfg(feature = "redis-vector")]

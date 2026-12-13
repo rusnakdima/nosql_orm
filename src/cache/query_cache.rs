@@ -166,7 +166,7 @@ impl QueryCache {
     let mut state = self.state.write().await;
 
     if state.entries.len() >= self.config.max_size && !state.entries.contains_key(&key) {
-      if let Some((oldest_order, oldest_key)) = state.access_order.pop_first() {
+      if let Some((_oldest_order, oldest_key)) = state.access_order.pop_first() {
         state.entries.remove(&oldest_key);
         state.stats.evictions += 1;
       }

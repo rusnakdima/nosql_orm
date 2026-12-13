@@ -30,20 +30,10 @@ full = [
   "sql-clickhouse",
   "sql-mariadb",
   "couchdb",
-  "couchbase",
   "dynamodb",
-  "firestore",
   "elasticsearch",
-  "neo4j",
   "influxdb",
-  "cassandra",
   "etcd",
-  "graphql",
-  "pinecone",
-  "weaviate",
-  "milvus",
-  "qdrant",
-  "chroma",
   "pgvector",
   "redis-vector",
 ]
@@ -64,28 +54,18 @@ sql-duckdb = ["dep:duckdb"]
 sql-clickhouse = ["dep:clickhouse"]
 sql-mariadb = ["sql-mysql"]
 
-# New NoSQL providers.
-# etcd and InfluxDB run on their own native drivers; the rest still reuse an
-# existing provider as a baseline (native drivers pending).
+# NoSQL providers with native drivers only. The former Mongo/Json
+# type-alias features (couchbase/firestore/neo4j/cassandra/pinecone/
+# weaviate/milvus/qdrant/chroma/graphql) were removed 2026-12-13
+# (nosql_orm:task:M1): an alias is not a backend, and `full` must not
+# claim backends the crate does not implement.
 etcd = ["dep:etcd-client"]
 couchdb = ["dep:reqwest"]
-couchbase = ["mongo"]
 dynamodb = ["dep:reqwest"]
-firestore = ["mongo"]
 elasticsearch = ["dep:reqwest"]
-neo4j = ["mongo"]
 influxdb = ["dep:influxdb"]
-cassandra = ["mongo"]
 
-# GraphQL provider
-graphql = ["json"]
-
-# Vector database providers
-pinecone = ["mongo"]
-weaviate = ["mongo"]
-milvus = ["mongo"]
-qdrant = ["mongo"]
-chroma = ["mongo"]
+# Vector database providers with a real implementation.
 pgvector = ["sql-postgres"]
 redis-vector = ["redis"]
 
