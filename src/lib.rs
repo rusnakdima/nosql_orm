@@ -37,8 +37,8 @@ pub mod validators;
 pub mod vector_search;
 
 pub use batch::BatchResult;
-pub use document::JsonDocumentStore;
 pub use cdc::{ChangeCaptureStorage, ChangeEvent, ChangeOp};
+pub use document::JsonDocumentStore;
 pub use encryption::{EncryptedStorage, EnvKeyProvider, KeyProvider, StaticKeyProvider};
 pub use model_helper::{ModelHelper, WithValidation};
 pub use mongo_tx::MongoTxStorage;

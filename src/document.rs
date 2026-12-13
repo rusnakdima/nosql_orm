@@ -123,7 +123,12 @@ mod tests {
     let path = dir.path().join("nested").join("deep").join("entity.json");
     JsonDocumentStore::write(&path, &json!({ "id": "e1" })).expect("write creates parents");
     assert!(JsonDocumentStore::exists(&path));
-    assert!(!dir.path().join("nested").join("deep").join(".entity.json.tmp").exists());
+    assert!(!dir
+      .path()
+      .join("nested")
+      .join("deep")
+      .join(".entity.json.tmp")
+      .exists());
   }
 
   #[test]
