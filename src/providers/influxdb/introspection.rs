@@ -1,5 +1,5 @@
-use super::response::{parse_response};
 use super::provider::InfluxDbProvider;
+use super::response::parse_response;
 use crate::providers::kv_common;
 // InfluxDB provider — a native time-series backend (feature `influxdb`).
 //
@@ -166,4 +166,3 @@ impl SchemaIntrospection for InfluxDbProvider {
     Ok(names)
   }
 }
-
