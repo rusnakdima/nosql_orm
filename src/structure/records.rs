@@ -1,4 +1,6 @@
-use super::types::*;
+use super::types::{
+  StructureManifest, StructureMode, StructureSeverity, StructureViolation, StructureViolationCode,
+};
 // Versioned, machine-readable structure manifest for JSON collections.
 //
 // This module is the single source of truth for the "3NF-style" contract the

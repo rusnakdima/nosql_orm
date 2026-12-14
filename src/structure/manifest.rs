@@ -1,4 +1,4 @@
-use super::types::*;
+use super::types::{CollectionStructure, StructureError, StructureManifest};
 // Versioned, machine-readable structure manifest for JSON collections.
 //
 // This module is the single source of truth for the "3NF-style" contract the
