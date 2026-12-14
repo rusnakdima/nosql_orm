@@ -4,7 +4,10 @@
 // SQL the shared builders emit into SQL ClickHouse accepts, plus the parsing
 // of the `JSON` response document.
 
+use super::rewrites::*;
 use super::*;
+use crate::error::OrmError;
+use serde_json::Value;
 
 #[test]
 fn literal_question_marks_are_doubled_and_bind_slots_are_not() {
