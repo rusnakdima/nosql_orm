@@ -1,5 +1,6 @@
 use super::*;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 fn fixture() -> (StructureManifest, BTreeMap<String, Vec<Value>>) {
   let manifest = StructureManifest::parse(
