@@ -1,7 +1,9 @@
-use super::{
+use super::line_protocol::{
   escape_field_string, escape_measurement, escape_tag, quote_literal, quote_measurement,
 };
+use super::InfluxDbProvider;
 use crate::error::OrmError;
+use crate::provider::{AdminCommands, SchemaIntrospection};
 use crate::providers::kv_common::{document_id, document_id_or_new, select_documents};
 use crate::query::Filter;
 use crate::utils::{validate_collection_simple as validate_collection, value_kind};
