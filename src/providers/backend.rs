@@ -10,6 +10,11 @@ pub enum BackendKind {
   MySql,
   Mongo,
   Redis,
+  CouchDb,
+  DynamoDb,
+  Elasticsearch,
+  Etcd,
+  InfluxDb,
 }
 
 impl BackendKind {
@@ -21,6 +26,11 @@ impl BackendKind {
       "mysql" | "mariadb" => Some(Self::MySql),
       "mongo" | "mongodb" => Some(Self::Mongo),
       "redis" => Some(Self::Redis),
+      "couchdb" | "couch" => Some(Self::CouchDb),
+      "dynamodb" | "dynamo" => Some(Self::DynamoDb),
+      "elasticsearch" | "elastic" | "es" => Some(Self::Elasticsearch),
+      "etcd" => Some(Self::Etcd),
+      "influxdb" | "influx" => Some(Self::InfluxDb),
       _ => None,
     }
   }
@@ -33,6 +43,11 @@ impl BackendKind {
       Self::MySql => "mysql",
       Self::Mongo => "mongodb",
       Self::Redis => "redis",
+      Self::CouchDb => "couchdb",
+      Self::DynamoDb => "dynamodb",
+      Self::Elasticsearch => "elasticsearch",
+      Self::Etcd => "etcd",
+      Self::InfluxDb => "influxdb",
     }
   }
 }
@@ -46,8 +61,10 @@ pub struct ConnectionParts {
   pub password: String,
 }
 
+// A password without a user survives as `:password@` (the Redis URI form): a
+// missing user must not silently drop the password and connect unauthenticated.
 fn split_user_password(parts: &ConnectionParts) -> Option<String> {
-  if parts.user.is_empty() {
+  if parts.user.is_empty() && parts.password.is_empty() {
     return None;
   }
   let mut credentials = parts.user.clone();
@@ -67,6 +84,9 @@ impl BackendKind {
       Self::MySql => "mysql://",
       Self::Mongo => "mongodb://",
       Self::Redis => "redis://",
+      Self::CouchDb | Self::DynamoDb | Self::Elasticsearch | Self::Etcd | Self::InfluxDb => {
+        "http://"
+      }
     }
   }
 
@@ -76,6 +96,11 @@ impl BackendKind {
       Self::MySql => Some(3306),
       Self::Mongo => Some(27017),
       Self::Redis => Some(6379),
+      Self::CouchDb => Some(5984),
+      Self::DynamoDb => Some(8000),
+      Self::Elasticsearch => Some(9200),
+      Self::Etcd => Some(2379),
+      Self::InfluxDb => Some(8086),
       Self::Json | Self::Sqlite => None,
     }
   }
@@ -190,6 +215,74 @@ pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn 
         Err(missing_feature("redis"))
       }
     }
+    BackendKind::CouchDb => {
+      #[cfg(feature = "couchdb")]
+      {
+        let provider = crate::providers::couchdb::CouchDbProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "couchdb"))]
+      {
+        Err(missing_feature("couchdb"))
+      }
+    }
+    BackendKind::DynamoDb => {
+      #[cfg(feature = "dynamodb")]
+      {
+        // The url is the endpoint only: region and credentials are provider
+        // options, which connect_backend's url-only signature cannot carry.
+        let provider = crate::providers::dynamodb::DynamoDbProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "dynamodb"))]
+      {
+        Err(missing_feature("dynamodb"))
+      }
+    }
+    BackendKind::Elasticsearch => {
+      #[cfg(feature = "elasticsearch")]
+      {
+        let provider = crate::providers::elasticsearch::ElasticsearchProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "elasticsearch"))]
+      {
+        Err(missing_feature("elasticsearch"))
+      }
+    }
+    BackendKind::Etcd => {
+      #[cfg(feature = "etcd")]
+      {
+        // The path of the url names the key prefix, not part of the endpoint.
+        let provider =
+          crate::providers::etcd::EtcdProvider::connect(endpoint_from_url(url)).await?;
+        let provider = match database_from_url(url) {
+          Some(prefix) => provider.with_prefix(&prefix),
+          None => provider,
+        };
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "etcd"))]
+      {
+        Err(missing_feature("etcd"))
+      }
+    }
+    BackendKind::InfluxDb => {
+      #[cfg(feature = "influxdb")]
+      {
+        // The influxdb client appends /ping and /query to its url, so the
+        // endpoint keeps the authority only and the path names the database.
+        let database = database_from_url(url).unwrap_or_else(|| "nosql_orm".to_string());
+        let provider =
+          crate::providers::influxdb::InfluxDbProvider::connect(endpoint_from_url(url), database)
+            .await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "influxdb"))]
+      {
+        Err(missing_feature("influxdb"))
+      }
+    }
   }
 }
 
@@ -213,7 +306,7 @@ fn strip_scheme<'a>(url: &'a str, scheme: &'a str) -> &'a str {
   url.strip_prefix(scheme).unwrap_or(url)
 }
 
-#[cfg(any(feature = "mongo", test))]
+#[cfg(any(feature = "mongo", feature = "etcd", feature = "influxdb", test))]
 fn database_from_url(url: &str) -> Option<String> {
   let path = url.split_once("://").map(|(_, rest)| rest)?;
   let name = path.split('/').nth(1)?.split('?').next()?;
@@ -221,6 +314,19 @@ fn database_from_url(url: &str) -> Option<String> {
     None
   } else {
     Some(name.to_string())
+  }
+}
+
+// The authority of a url without its path: the http-based providers that read
+// the path as a database (or key prefix) need the bare endpoint.
+#[cfg(any(feature = "etcd", feature = "influxdb", test))]
+fn endpoint_from_url(url: &str) -> &str {
+  let Some((_, rest)) = url.split_once("://") else {
+    return url;
+  };
+  match rest.find('/') {
+    Some(index) => &url[..url.len() - rest.len() + index],
+    None => url,
   }
 }
 
