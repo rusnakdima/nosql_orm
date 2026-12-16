@@ -1,44 +1,14 @@
 use super::line_protocol::quote_measurement;
 use super::provider::InfluxDbProvider;
 use super::response::parse_response;
-use crate::providers::kv_common;
-// InfluxDB provider — a native time-series backend (feature `influxdb`).
-//
-// InfluxDB is a time-series store, not a document store, so the mapping is:
-//
-//   * collection  -> measurement
-//   * document id -> tag `id` (tags are indexed, so `WHERE id='..'` is cheap)
-//   * document    -> field `doc`, the whole document as one JSON string
-//
-// Keeping the document in a single string field avoids InfluxDB's field-type
-// conflicts (a field is typed once per measurement) and lets a document carry
-// arbitrary nested JSON. Filtering, sorting and pagination therefore happen
-// in memory after the read, exactly as `RedisProvider` and `EtcdProvider`
-// do it.
-//
-// The one real mismatch with a document store: InfluxDB has no unique key, so
-// writing the same id twice APPENDS a second point instead of replacing it.
-// Every read therefore goes through `LAST(doc) ... GROUP BY id`, which keeps
-// the newest point per id and makes a document store's "one row per id" hold
-// again. `count` uses the same dedup so it agrees with `find_many`.
-//
-// Because there is no unique constraint, `insert` and `update` check
-// existence first. That check-then-write is not atomic — etcd's `Txn`
-// compare was — so a concurrent writer can still slip a duplicate in. It is
-// documented rather than papered over.
-
 use crate::error::{OrmError, OrmResult};
 use crate::provider::{
   AdminCommands, CollectionSchema, ConnectionHealth, RawResult, TransactionControl, TransactionId,
 };
-// (compare_values, generate_id now in kv_common)
+use crate::providers::kv_common;
 use async_trait::async_trait;
 use influxdb::ReadQuery;
 use serde_json::Value;
-
-// A measurement name is embedded in every query, so it is wrapped in double
-// quotes with `\` and `"` escaped. Quoting also lets a name carry the `-`
-// and `.` characters that InfluxQL would otherwise reject unquoted.
 
 #[async_trait]
 impl AdminCommands for InfluxDbProvider {
