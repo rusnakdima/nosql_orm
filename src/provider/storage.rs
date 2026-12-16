@@ -1,0 +1,222 @@
+use super::capabilities::{Capability, ProviderCapabilities};
+use crate::admin_types::IndexInfo;
+use crate::batch::BatchResult;
+use crate::error::{OrmError, OrmResult};
+use crate::nosql_index::NosqlIndex;
+use crate::query::Filter;
+use async_trait::async_trait;
+use futures::stream::{self, Stream, StreamExt};
+use serde_json::Value;
+use std::pin::Pin;
+
+#[async_trait]
+pub trait Storage: Send + Sync + Clone + 'static {
+  async fn insert(&self, collection: &str, doc: Value) -> OrmResult<Value>;
+
+  async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>>;
+
+  async fn find_many(
+    &self,
+    collection: &str,
+    filter: Option<&Filter>,
+    skip: Option<u64>,
+    limit: Option<u64>,
+    sort_by: Option<&str>,
+    sort_asc: bool,
+  ) -> OrmResult<Vec<Value>>;
+
+  async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value>;
+
+  async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value>;
+
+  async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool>;
+
+  async fn delete_many(&self, collection: &str, filter: Option<Filter>) -> OrmResult<usize>;
+
+  async fn update_many(
+    &self,
+    collection: &str,
+    filter: Option<Filter>,
+    updates: Value,
+  ) -> OrmResult<usize>;
+
+  async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64>;
+
+  async fn exists(&self, collection: &str, id: &str) -> OrmResult<bool> {
+    self
+      .find_by_id(collection, id)
+      .await
+      .map(|opt| opt.is_some())
+  }
+
+  async fn find_all(&self, collection: &str) -> OrmResult<Vec<Value>> {
+    self
+      .find_many(collection, None, None, None, None, true)
+      .await
+  }
+
+  // Full-text search across the given fields, best match first.
+  //
+  // The default implementation analyses and ranks in memory so every
+  // provider answers the same way; a provider with a native index (`$text`,
+  // `tsvector`, FTS5) overrides this. Fields are weighted equally here —
+  // use `search_ranked` when one field should outrank another.
+  async fn search(&self, collection: &str, fields: &[&str], query: &str) -> OrmResult<Vec<Value>> {
+    let weighted: Vec<(&str, f64)> = fields.iter().map(|f| (*f, 1.0)).collect();
+    let hits = self.search_ranked(collection, &weighted, query).await?;
+    Ok(hits.into_iter().map(|(doc, _)| doc).collect())
+  }
+
+  // The scored form of `search`: the same matching, but each field carries a
+  // weight and results come back `(document, score)` best-first. A score of
+  // zero never appears — a document matching no term is not a result.
+  async fn search_ranked(
+    &self,
+    collection: &str,
+    fields: &[(&str, f64)],
+    query: &str,
+  ) -> OrmResult<Vec<(Value, f64)>> {
+    let docs = self.find_all(collection).await?;
+    let analyzer = crate::search::SimpleAnalyzer::new();
+    Ok(
+      crate::search::rank_documents(docs, fields, query, &analyzer)
+        .into_iter()
+        .map(|hit| (hit.document, hit.score))
+        .collect(),
+    )
+  }
+
+  // As `search_ranked`, but with a caller-supplied analyzer — stemming off,
+  // a different stop-list, or a real implementation behind the trait.
+  async fn search_with_analyzer(
+    &self,
+    collection: &str,
+    fields: &[(&str, f64)],
+    query: &str,
+    analyzer: &dyn crate::search::Analyzer,
+  ) -> OrmResult<Vec<(Value, f64)>> {
+    let docs = self.find_all(collection).await?;
+    Ok(
+      crate::search::rank_documents(docs, fields, query, analyzer)
+        .into_iter()
+        .map(|hit| (hit.document, hit.score))
+        .collect(),
+    )
+  }
+
+  // Stream results lazily. Default implementation collects all and streams;
+  // providers can override for native cursor support.
+  fn find_stream(
+    &self,
+    collection: &str,
+    filter: Option<Filter>,
+  ) -> Pin<Box<dyn Stream<Item = OrmResult<Value>> + Send>> {
+    let provider = self.clone();
+    let collection = collection.to_string();
+    let filter = filter.clone();
+    Box::pin(
+      stream::once(async move {
+        match provider
+          .find_many(&collection, filter.as_ref(), None, None, None, true)
+          .await
+        {
+          Ok(docs) => docs.into_iter().map(Ok).collect::<Vec<_>>(),
+          Err(e) => vec![Err(e)],
+        }
+      })
+      .flat_map(stream::iter),
+    )
+  }
+
+  async fn find_all_typed<T: serde::de::DeserializeOwned + Send>(
+    &self,
+    collection: &str,
+  ) -> OrmResult<Vec<T>> {
+    let values = self.find_all(collection).await?;
+    values
+      .into_iter()
+      .map(|v| serde_json::from_value(v).map_err(OrmError::Serialization))
+      .collect()
+  }
+
+  async fn create_index(&self, collection: &str, index: &NosqlIndex) -> OrmResult<()>;
+
+  async fn drop_index(&self, collection: &str, index_name: &str) -> OrmResult<()>;
+
+  async fn list_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>>;
+
+  async fn index_exists(&self, collection: &str, index_name: &str) -> OrmResult<bool> {
+    let indexes = self.list_indexes(collection).await?;
+    Ok(indexes.iter().any(|i| i.name == index_name))
+  }
+
+  async fn aggregate(&self, _collection: &str, _pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
+    Err(OrmError::NotSupported(
+      "aggregate not implemented".to_string(),
+    ))
+  }
+
+  async fn health_check(&self) -> OrmResult<bool> {
+    Ok(true)
+  }
+
+  async fn insert_many(&self, collection: &str, docs: Vec<Value>) -> OrmResult<usize> {
+    let mut count = 0;
+    for doc in docs {
+      self.insert(collection, doc).await?;
+      count += 1;
+    }
+    Ok(count)
+  }
+
+  // Per-row variant of `insert_many`: every row is attempted, failures are
+  // collected with their index into `docs` instead of aborting the batch.
+  // A provider-level failure (connection gone) still returns Err.
+  async fn insert_many_detailed(
+    &self,
+    collection: &str,
+    docs: Vec<Value>,
+  ) -> OrmResult<BatchResult> {
+    let mut result = BatchResult::default();
+    for (index, doc) in docs.into_iter().enumerate() {
+      match self.insert(collection, doc).await {
+        Ok(_) => result.succeeded += 1,
+        Err(err) => result.failed.push((index, err)),
+      }
+    }
+    Ok(result)
+  }
+
+  // Chunked `insert_many_detailed`: rows are attempted in batches of
+  // `batch_size`, and the merged result keeps indices into the original
+  // `docs` order. A chunk-level (provider) error stops the run and is
+  // returned as Err; rows already written stay written.
+  async fn insert_many_chunked(
+    &self,
+    collection: &str,
+    docs: Vec<Value>,
+    batch_size: usize,
+  ) -> OrmResult<BatchResult> {
+    if batch_size == 0 {
+      return Err(OrmError::InvalidInput(
+        "batch_size must be greater than 0".to_string(),
+      ));
+    }
+    let mut result = BatchResult::default();
+    for (chunk_index, chunk) in docs.chunks(batch_size).enumerate() {
+      let chunk_result = self
+        .insert_many_detailed(collection, chunk.to_vec())
+        .await?;
+      result.absorb(chunk_result, chunk_index * batch_size);
+    }
+    Ok(result)
+  }
+
+  fn capabilities(&self) -> ProviderCapabilities {
+    ProviderCapabilities::none()
+  }
+
+  fn supports(&self, capability: Capability) -> bool {
+    self.capabilities().supports(capability)
+  }
+}
