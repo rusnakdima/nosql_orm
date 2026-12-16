@@ -1,11 +1,8 @@
 # Streaming results
 
-> Status: **implemented** — `Storage::find_stream()` and
-> `Repository::find_stream()` ship in 0.10.0. Native provider cursors and
-> `aggregate_stream` are **coming soon**.
-
-Stream large result sets lazily instead of loading everything into memory.
-Essential for exports, reports and large collections.
+The default `Storage::find_stream` loads the result set before yielding
+documents. Use `Repository::find_stream` to request typed records in
+batches. A provider may still read a whole collection to serve each batch.
 
 ---
 
@@ -15,15 +12,15 @@ Essential for exports, reports and large collections.
 use futures::StreamExt;
 
 // Storage trait — every provider inherits the default
-let mut stream = storage.find_stream("tasks", Some(filter));
+let mut stream = storage.find_stream("tasks", Some(filter.clone()));
 while let Some(row) = stream.next().await {
   process(row?);
 }
 
 // Repository — typed, batched (default batch size 100)
 let mut stream = repo.find_stream(Some(filter), skip, limit, sort_by, sort_asc).await?;
-while let Some(entity) = stream.next().await {
-  process(entity?);
+while let Some(entity) = stream.next_item().await? {
+  process_entity(entity);
 }
 ```
 
@@ -35,13 +32,6 @@ while let Some(entity) = stream.next().await {
   batches of `batch_size` (default 100, set with `with_batch_size`).
 
 Tested by `tests/test_new_features.rs::test_streaming`.
-
-## Coming soon
-
-- `aggregate_stream` for pipeline results.
-- Provider-native cursors (Mongo cursor, SQL server-side cursor) — the
-  trait already names this as the override point.
-- Backpressure-aware chunking tuning on the default path.
 
 ## See also
 

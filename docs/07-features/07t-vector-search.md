@@ -1,12 +1,7 @@
 # Vector / semantic search
 
-> Status: **implemented** — `VectorSearchStorage<P>` + `DistanceMetric`
-> ship in 0.10.0. A `#[vector]` derive attribute and provider-native vector
-> indexes are **coming soon**.
-
-Vector search stores embeddings alongside entities and answers
-nearest-neighbour queries. Powers AI features in Forge (voice assistant,
-semantic task search, RAG over app content).
+`VectorSearchStorage<P>` wraps a `Storage` provider. Supply the embedding
+for each document; the wrapper stores it alongside the other fields.
 
 ---
 
@@ -19,9 +14,8 @@ let store = VectorSearchStorage::new(inner)
   .with_embedding_field("_embedding")
   .with_metric(DistanceMetric::Cosine);
 
-store.upsert_with_embedding("notes", doc, &embedding).await?;
-let hits: Vec<(Value, f64)> =
-  store.search_similar("notes", &query_vec, 10).await?;   // (doc, distance)
+store.upsert_with_embedding("notes", doc, embedding).await?;
+let hits = store.search_similar("notes", &query_vec, 10).await?; // (doc, distance)
 ```
 
 - `DistanceMetric`: `Cosine`, `Euclidean`, `DotProduct` — each exposes
@@ -29,19 +23,11 @@ let hits: Vec<(Value, f64)> =
 - `search_similar` scores every document by its embedding field, sorts by
   ascending distance and truncates to `top_k`. Documents whose embedding is
   missing or of the wrong length are skipped, not errored.
-- `PgVectorProvider` (feature `pgvector`) additionally pushes the search
-  into PostgreSQL via the `vector` extension — see
-  [08c-vector-dbs.md](08c-vector-dbs.md).
+- Despite its name, `upsert_with_embedding` calls the inner provider's
+  `insert`; duplicate-ID behavior belongs to that provider.
+- See [vector providers](08c-vector-dbs.md) for PostgreSQL and Redis.
 
 Tested by `tests/test_new_features.rs::test_vector_search`.
-
-## Coming soon
-
-- `#[vector(dim = 384)]` field attribute in `nosql_orm_derive`.
-- Provider-native indexes (Mongo Atlas Vector Search, pgvector already
-  covered), HNSW/IVF build options.
-- Batch embedding-generation hook (caller supplies embeddings today).
-- `VectorRepository<E>` convenience wrapper over upsert/search/delete.
 
 ## See also
 

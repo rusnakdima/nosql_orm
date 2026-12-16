@@ -6,7 +6,7 @@ Derive macros for automatic Entity, Model, OrmEntity, and Validate trait impleme
 
 ## Table of Contents
 
-1. [OrmEntity Macro](#ormentity-macro) (Recommended)
+1. [OrmEntity Macro](#ormentity-macro-recommended) (Recommended)
 2. [Model Macro](#model-macro)
 3. [Entity Macro](#entity-macro)
 4. [Validate Macro](#validate-macro)

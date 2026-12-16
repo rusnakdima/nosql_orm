@@ -1,226 +1,134 @@
 # Providers
 
-`nosql_orm` exposes one storage contract (`Storage`) implemented by every
-backend. This document covers the traits, each provider and how to choose one.
+Choose a concrete provider when its type is known, or use the runtime factory
+when the backend comes from configuration. Both work with `Repository<E, P>`.
+The [architecture guide](ARCHITECTURE.md) explains the trait bounds and adapters.
 
----
+## Feature selection
 
-## Provider traits
+The [manifest](../Cargo.toml) enables `json` by default. `sql` enables
+`sql-postgres`, `sql-sqlite` and `sql-mysql` only. `full` includes all
+provider features below, **not** the independent `query_cache`, `embedded`,
+`inheritance` or `lazy` [extensions](07-features/README.md).
 
-### `Storage` (generic, `Clone`)
+The last column lists what `Storage::capabilities()` advertises for the
+concrete type. `ProviderCapabilities::names()` returns the strings below.
+They correspond to `Capability::Transactions`, `Capability::Indexes`,
+`Capability::Aggregation` and `Capability::RawQueries`. A dash means no
+optional capabilities are advertised, not that CRUD is unavailable.
 
-```rust
-#[async_trait]
-pub trait Storage: Send + Sync + Clone + 'static {
-    async fn insert(&self, collection: &str, doc: Value) -> OrmResult<Value>;
-    async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>>;
-    async fn find_many(&self, collection, filter, skip, limit, sort_by, sort_asc) -> OrmResult<Vec<Value>>;
-    async fn update(&self, collection, id, doc) -> OrmResult<Value>;
-    async fn patch(&self, collection, id, patch) -> OrmResult<Value>;
-    async fn delete(&self, collection, id) -> OrmResult<bool>;
-    async fn delete_many(&self, collection, filter) -> OrmResult<usize>;
-    async fn update_many(&self, collection, filter, updates) -> OrmResult<usize>;
-    async fn count(&self, collection, filter) -> OrmResult<u64>;
-    async fn exists(&self, collection, id) -> OrmResult<bool>;       // default
-    async fn find_all(&self, collection) -> OrmResult<Vec<Value>>;  // default
-    async fn find_all_typed<T>(&self, collection) -> OrmResult<Vec<T>>; // default
-    async fn create_index(&self, collection, index) -> OrmResult<()>;
-    async fn drop_index(&self, collection, index_name) -> OrmResult<()>;
-    async fn list_indexes(&self, collection) -> OrmResult<Vec<IndexInfo>>;
-    async fn index_exists(&self, collection, index_name) -> OrmResult<bool>; // default
-    async fn aggregate(&self, collection, pipeline) -> OrmResult<Vec<Value>>; // default NotSupported
-    async fn health_check(&self) -> OrmResult<bool>;                  // default true
-    async fn insert_many(&self, collection, docs) -> OrmResult<usize>; // default loop
-    fn capabilities(&self) -> ProviderCapabilities;                    // default none
-    fn supports(&self, capability) -> bool;                           // default
-}
-```
+## Runtime factory
 
-### `StorageBackend` (dyn-safe)
+Import `connect_backend`, `connect_by_name`, `BackendKind` and `ConnectionParts`
+from `nosql_orm::providers`. The [factory](../src/providers/backend.rs)
+returns `OrmResult<Arc<dyn StorageBackend>>`. `connect_by_name` parses the
+name, then calls `connect_backend(kind, url)`. An unknown name returns
+`OrmError::InvalidInput`; a known kind whose feature is disabled returns
+`OrmError::NotSupported`.
 
-Object-safe subset used when the backend is chosen at runtime:
-`connect_backend(kind, url)` returns `Arc<dyn StorageBackend>`. A blanket impl
-forwards `Storage`+`SchemaIntrospection`+`AdminCommands` providers to it, and
-`impl Storage for Arc<dyn StorageBackend>` bridges it back to `Repository`.
+| Feature | `BackendKind` | Canonical name | Type in `nosql_orm::providers` | Advertised capabilities |
+|---|---|---|---|---|
+| `json` | `Json` | `json` | `JsonProvider` | `transactions`, `aggregation` |
+| `sql-sqlite` | `Sqlite` | `sqlite` | `SqliteProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-postgres` | `Postgres` | `postgres` | `PostgresProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-mysql` | `MySql` | `mysql` | `MySqlProvider` | `transactions`, `indexes`, `raw_queries` |
+| `mongo` | `Mongo` | `mongodb` | `MongoProvider` | `indexes`, `aggregation` |
+| `redis` | `Redis` | `redis` | `RedisProvider` | — |
+| `couchdb` | `CouchDb` | `couchdb` | `CouchDbProvider` | — |
+| `dynamodb` | `DynamoDb` | `dynamodb` | `DynamoDbProvider` | — |
+| `elasticsearch` | `Elasticsearch` | `elasticsearch` | `ElasticsearchProvider` | `raw_queries` |
+| `etcd` | `Etcd` | `etcd` | `EtcdProvider` | — |
+| `influxdb` | `InfluxDb` | `influxdb` | `InfluxDbProvider` | `raw_queries` |
 
-### Companion traits
-
-- `SchemaIntrospection`: `list_collections`, `describe_collection`,
-  `get_collection_stats`, `list_indexes`, `get_database_name`, `list_databases`.
-- `AdminCommands`: `execute_raw`, `create_collection`, `drop_collection`,
-  `rename_collection`, `get_server_version`, `health_check_detailed`.
-- `TransactionControl`: `begin_transaction`, `commit_transaction`,
-  `rollback_transaction`, `is_transaction_active` over `TransactionId`.
-
-### Capability model
+For example, inside an async function using the [getting started](01-introduction.md)
+`User` type:
 
 ```rust
-pub enum Capability { Transactions, Indexes, Aggregation, RawQueries }
-pub struct ProviderCapabilities { ... }  // none() / all() / with(cap)
+use nosql_orm::prelude::Repository;
+use nosql_orm::provider::Capability;
+use nosql_orm::providers::connect_by_name;
+
+let backend = connect_by_name("json", "./data").await?;
+let can_aggregate = backend.as_ref().supports(Capability::Aggregation);
+let users: Repository<User, _> = Repository::new(backend);
 ```
 
----
+### Address conventions
 
-## JSON provider (`json` feature, default)
+- **JSON** takes a directory. **SQLite** takes a path, optionally prefixed
+  with `sqlite://`. **PostgreSQL**, **MySQL** and **Redis** take connection
+  URLs. `BackendKind::address` keeps password-only Redis credentials in
+  `:password@` form. `mariadb` parses as `MySql`.
+- **MongoDB** and **InfluxDB** use the first URL path component for the
+  database, defaulting to `nosql_orm`. **etcd** uses it as a key prefix.
+  For etcd and InfluxDB the driver receives the endpoint without that path.
+- **CouchDB** and **Elasticsearch** take base URLs. **DynamoDB** receives
+  only the endpoint: the factory uses the provider's placeholder credentials.
+  For a real account use `DynamoDbProvider::from_config` or
+  `connect_with_credentials`. See [NoSQL driver notes](07-features/08b-new-nosql-dbs.md).
 
-```rust
-pub struct JsonProvider { ... }          // collection → Vec<Value> in memory + .json file
-pub struct JsonProviderConfig { base_dir, cache_config }
-pub struct JsonCacheConfig { max_entries_per_collection, ttl_seconds }
-```
+## Direct construction
 
-Constructors:
+The following types have no separate factory kind. Import paths are relative
+to `nosql_orm`. The two SQL aliases use existing drivers, not separate
+protocol implementations.
 
-```rust
-JsonProvider::new(base_dir: impl AsRef<Path>) -> OrmResult<Self>
-JsonProvider::with_config(config: JsonProviderConfig) -> OrmResult<Self>
-```
+| Feature | Import | Advertised capabilities |
+|---|---|---|
+| `json` | `providers::JsonTreeProvider` | — |
+| `sql-mssql` | `MssqlProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-oracle` | `OracleProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-duckdb` | `DuckDbProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-clickhouse` | `ClickHouseProvider` | `indexes`, `raw_queries` |
+| `sql-cockroach` | `new_providers::CockroachProvider` (PostgreSQL) | `transactions`, `indexes`, `raw_queries` |
+| `sql-mariadb` | `new_providers::MariaDbProvider` (MySQL) | `transactions`, `indexes`, `raw_queries` |
+| `pgvector` | `PgVectorProvider` | — |
+| `redis-vector` | `RedisVectorProvider` | — |
 
-- Stores one `<collection>.json` file per collection under `base_dir`.
-- `JsonProviderConfig::new` honours the `NOSQL_ORM_DATA_DIR` env var (prepended
-  to `base_dir`).
-- Collection names are validated (`validate_collection_name`): non-empty,
-  ≤255 chars, no `..`, `/`, `\`, no leading dot.
-- `capabilities()`: `Aggregation` only. Index ops are no-ops / empty.
-- Implements `SchemaIntrospection`, `AdminCommands`, `TransactionControl`.
+See [SQL driver notes](07-features/08a-new-sql-dbs.md) for connection
+formats and restrictions, and [vector providers](07-features/08c-vector-dbs.md)
+for how similarity is computed. The `pgvector` and `redis-vector` features
+enable `sql-postgres` and `redis` respectively. Selecting the base backend
+through the factory does not construct its vector wrapper.
 
-### JSON tree provider (`json` feature)
+### Files
 
-```rust
-pub struct JsonTreeProvider;
-JsonTreeProvider::new(base_dir: impl AsRef<Path>) -> OrmResult<Self>
-```
+`JsonProvider::new(dir).await?` stores each collection in a `<collection>.json`
+array under `dir/data` if that directory exists, otherwise under `dir`.
+`NOSQL_ORM_DATA_DIR` supplies the parent for relative paths. Collection names
+must be nonempty, at most 255 bytes and free of `..`, `/`, `\` and leading dots.
+Index declarations persist in `_indexes.json` but do not accelerate scans.
+Use `JsonProvider::with_config(config).await?` with
+`providers::json::JsonProviderConfig` to set cache limits or a structure manifest.
 
-One file per document (used by the Forge content tree). `capabilities()`: none.
+`JsonTreeProvider::new(dir)?` is synchronous and stores one file per
+document. It persists writes per call and cannot open a transaction.
 
----
+### Connections
 
-## MongoDB provider (`mongo` feature)
+- `MongoProvider::connect(uri, database).await?` maps `id` to `_id` and
+  translates filters into BSON. For configuration use
+  `ProviderConfig::new(uri).with_database(database)` and
+  `MongoProvider::from_config(&config).await?`. The provider also exposes
+  `create_mongo_index` and `drop_mongo_index`.
+- `RedisProvider::new(url).await?` stores JSON at `<prefix><collection>:<id>`
+  and tracks IDs in a set. `with_prefix` overrides `nosql_orm:`. `publish`
+  sends a value to a channel. See [transactions](07-features/07v-transactions.md)
+  for the limits of MongoDB and Redis write buffers.
+- `SqliteProvider::connect(path).await?`, `PostgresProvider::connect(uri).await?`
+  and `MySqlProvider::connect(uri).await?` also support `from_config`,
+  `dialect`, `query_builder` and `build_select`.
+  `providers::sql::dialect_from_connection` infers a SQL dialect, not a
+  factory kind. Use `AdminCommands::execute_raw` for raw commands; the
+  language depends on the backend and is not always SQL.
 
-```rust
-pub struct MongoProvider { ... }
-MongoProvider::connect(uri, db_name) -> OrmResult<Self>
-MongoProvider::from_config(&ProviderConfig) -> OrmResult<Self>
-```
+## Working with multiple providers
 
-- Sub-modules: `mongo/filter` (Filter → BSON), `mongo/convert`,
-  `mongo/helpers`, `mongo/indexes`.
-- Extra methods: `create_mongo_index`, `drop_mongo_index`.
-- `capabilities()`: `Indexes`, `Aggregation`.
+[`FallbackProvider`](../src/providers/fallback.rs) retries a read against
+the secondary on a primary error, timeout or empty result. Its methods are
+`find_with_fallback` and `find_all_with_fallback`; it does not mirror writes.
+[`ProviderSync`](../src/providers/sync.rs) copies an entity or filtered
+collection between stores. For queued offline writes use
+[SyncEngine](07-features/07y-offline-sync.md).
 
----
-
-## Redis provider (`redis` feature)
-
-```rust
-pub struct RedisProvider { ... }
-RedisProvider::new(connection_string: &str) -> OrmResult<Self>
-RedisProvider::with_prefix(self, prefix: &str) -> Self   // default "nosql_orm:"
-```
-
-- Stores documents as JSON strings keyed `<prefix><collection>:<id>`, with a
-  set of ids per collection.
-- `capabilities()`: none. Indexes `NotSupported`.
-- Extra method: `publish(channel, message)` (pub/sub primitive).
-- `TransactionControl` is implemented.
-
----
-
-## SQL providers (`sql-*` features)
-
-```rust
-pub struct SqliteProvider { ... }
-SqliteProvider::connect(path) -> OrmResult<Self>
-SqliteProvider::from_config(&ProviderConfig) -> OrmResult<Self>
-
-pub struct PostgresProvider { ... }
-PostgresProvider::connect(uri) -> OrmResult<Self>
-
-pub struct MySqlProvider { ... }
-MySqlProvider::connect(uri) -> OrmResult<Self>
-```
-
-- All implement `Storage`, `SchemaIntrospection`, `TransactionControl`.
-- Extra helpers: `dialect()`, `query_builder()`, `build_select(...)`.
-- `capabilities()`: Postgres/MySQL → `Indexes`, `RawQueries`; SQLite →
-  `Indexes`, `Transactions`, `RawQueries`.
-- `execute_raw` runs arbitrary SQL and returns `RawResult { affected_rows, rows }`.
-
-### Runtime selection
-
-```rust
-pub enum BackendKind { Json, Mongo, Redis, Postgres, MySql, Sqlite }
-pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn StorageBackend>>
-pub async fn connect_by_name(name: &str, url: &str) -> OrmResult<Arc<dyn StorageBackend>>
-```
-
-`dialect_from_connection(url)` infers a `SqlDialect` from the URL/path.
-
----
-
-## Fallback provider
-
-```rust
-pub struct FallbackProvider<P1: Storage, P2: Storage> {
-    pub primary: P1,
-    pub fallback: P2,
-}
-```
-
-Methods: `find_with_fallback(collection, filter, timeout)` and
-`find_all_with_fallback(collection, filter, skip, limit, timeout)`. Primary is
-tried within the timeout; on error/timeout/empty it falls back to the
-secondary.
-
----
-
-## Provider sync
-
-```rust
-pub struct ProviderSync<P1, P2>;
-pub enum ConflictResolution { ... }
-pub struct SyncOptions { ... }
-```
-
-Used for provider-to-provider replication. See `src/providers/sync.rs`.
-
----
-
-## Choosing a provider
-
-| Need | Pick |
-|---|---|
-| Zero config / tests / local dev | `JsonProvider` |
-| One file per document (Forge content) | `JsonTreeProvider` |
-| Production document store | `MongoProvider` |
-| Cache / pub-sub | `RedisProvider` |
-| Relational + raw SQL | `PostgresProvider` / `MySqlProvider` / `SqliteProvider` |
-| Runtime-selected backend | `connect_backend` + `Arc<dyn StorageBackend>` |
-
----
-
-## Next steps
-
-- [04-repository.md](04-repository.md) — Repository CRUD
-- [07-features/](07-features/) — Feature modules
----
-
-## Additional providers
-
-See `docs/07-features/08a-new-sql-dbs.md`,
-`docs/07-features/08b-new-nosql-dbs.md`, and
-`docs/07-features/08c-vector-dbs.md`.
-
-**SQL:**
-- Native drivers: `sql-mssql` (`tiberius`), `sql-oracle` (`oracle`), `sql-duckdb` (`duckdb`), `sql-clickhouse` (`clickhouse`).
-- Wire-compatible aliases: `sql-cockroach` (`PostgresProvider`), `sql-mariadb` (`MySqlProvider`).
-
-**NoSQL:**
-- Native drivers: `etcd` (`etcd-client`), `influxdb` (`influxdb`), `couchdb` (`reqwest`), `dynamodb` (`reqwest`), `elasticsearch` (`reqwest`).
-- Baseline aliases (`MongoProvider`, native drivers pending): `couchbase`, `firestore`, `neo4j`, `cassandra`.
-
-**GraphQL:** `graphql` (`GraphQLProvider` alias over `JsonProvider`).
-**Vector DBs:** `pgvector` (`PostgresProvider`), `redis-vector` (`RedisVectorProvider`), plus baseline aliases (`pinecone`, `weaviate`, `milvus`, `qdrant`, `chroma` over `MongoProvider`).
-
-Each provider exposes the `Storage` + `SchemaIntrospection` + `AdminCommands` +
-`TransactionControl` contract.
+Next: [repository operations](04-repository.md).

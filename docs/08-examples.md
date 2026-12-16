@@ -1,6 +1,7 @@
 # Examples
 
-Runnable examples live in `examples/`. Run with:
+Run these [examples](../examples/) from the crate directory. The MongoDB,
+PostgreSQL and MySQL examples need a database server.
 
 ```bash
 cargo run --example json_example
@@ -35,54 +36,9 @@ cargo run --example sql_mysql_example --features sql-mysql
 | `taskflow_like.rs` | default | TaskFlow-style usage |
 | `derive_entity_test.rs`, `test_macro.rs`, `test_snake_case.rs` | default | Macro tests |
 
-### Wrapper features (always compiled — no feature flag)
-
-| Example | Topic |
-|---|---|
-| `cdc_example.rs` | `ChangeCaptureStorage` — capture insert/update/delete events |
-| `subscription_example.rs` | `SubscriptionManager` + `SubscribedStorage` — real-time change stream |
-| `tenant_example.rs` | `TenantStorage` — multi-tenant isolation |
-| `encryption_example.rs` | `EncryptedStorage` + `StaticKeyProvider` — AES-256-GCM field encryption |
-| `vector_search_example.rs` | `VectorSearchStorage` + `DistanceMetric` — cosine similarity search |
-| `sync_example.rs` | `SyncEngine` — offline queue + sync to remote |
-| `transactions_example.rs` | JSON/Postgres/MySQL native + `MongoTxStorage`/`RedisTxStorage` write-buffer |
-| `pgvector_example.rs` | `PgVectorProvider` — Postgres vector search (`--features pgvector`) |
-
----
-
-## Minimal end-to-end example
-
-```rust
-use nosql_orm::prelude::*;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct User {
-    pub id: Option<String>,
-    pub name: String,
-}
-
-impl Entity for User {
-    fn meta() -> EntityMeta { EntityMeta::new("users") }
-    fn get_id(&self) -> Option<String> { self.id.clone() }
-    fn set_id(&mut self, id: String) { self.id = Some(id); }
-}
-
-#[tokio::main]
-async fn main() -> OrmResult<()> {
-    let tmp = tempfile::tempdir().unwrap();
-    let provider = JsonProvider::new(tmp.path()).await?;
-    let repo: Repository<User, _> = Repository::new(provider);
-
-    let u = repo.save(User { id: None, name: "Alice".into() }).await?;
-    println!("saved {}", u.id.unwrap());
-
-    let all = repo.find_all().await?;
-    println!("count {}", all.len());
-
-    Ok(())
-}
-```
+For a short walkthrough, see [getting started](01-introduction.md).
+For change capture, subscriptions, tenant isolation, encryption and vector
+search, see the [wrapper tests](../tests/test_new_features.rs).
 
 ---
 

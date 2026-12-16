@@ -1,12 +1,9 @@
 # Transactions
 
-> Status: **implemented** — `TransactionControl` on every provider ships in
-> 0.10.0, and so do the `storage.transaction(|tx| …)` closure helper and
-> savepoints (SQLite, PostgreSQL, MySQL).
-
-ACID transactions where the backend supports them, and an honest
-`NotSupported` answer where it does not — never an id that cannot undo
-anything.
+Use a concrete provider implementing `TransactionControl`. The
+[runtime factory](../03-provider.md) exposes document and administration
+operations, not transaction handles. A provider can implement the trait
+but return `OrmError::NotSupported` when asked to open a transaction.
 
 ---
 
@@ -17,9 +14,8 @@ use nosql_orm::provider::TransactionControl;
 
 let tx = storage.begin_transaction().await?;
 // ... writes ...
-storage.commit_transaction(tx.clone()).await?;
-// or
-storage.rollback_transaction(tx).await?;
+storage.commit_transaction(tx).await?;
+// To discard the writes, call rollback_transaction(tx) instead of commit.
 
 assert!(!storage.is_transaction_active().await?);
 ```
@@ -30,31 +26,34 @@ assert!(!storage.is_transaction_active().await?);
 ### Closure helper
 
 ```rust
-let value = storage.transaction(|_tx| async move {
+use nosql_orm::provider::Storage;
+
+let value = storage.transaction(|_tx| async {
   storage.insert("tasks", doc).await?;
   Ok(42)                       // -> commit, returns 42
 }).await?;                     // Err(...) -> rollback, error re-raised
 
-// The closure's own error is what the caller sees; a failing rollback or
-// commit is reported alongside it, never swallowed.
 ```
+
+If commit fails, the helper attempts rollback. If rollback also fails,
+the transaction error includes both failures.
 
 ### Savepoints (nested transactions)
 
 ```rust
-use nosql_orm::provider::SavepointControl;
+use nosql_orm::provider::{SavepointControl, TransactionControl};
 
 let tx = storage.begin_transaction().await?;
 storage.savepoint("step_1").await?;
 // ... writes ...
 storage.rollback_to_savepoint("step_1").await?;   // undo this step only
 storage.release_savepoint("step_1").await?;
-storage.commit_transaction(tx).await?;             // outer tx unaffected
 
 // Closure form: RELEASE on Ok, ROLLBACK TO on Err, outer tx stays active.
 let kept = storage
-  .savepoint_transaction("step_1", || async { /* ... */ Ok(value) })
+  .savepoint_transaction("step_2", || async { /* ... */ Ok(42) })
   .await?;
+storage.commit_transaction(tx).await?;
 ```
 
 Savepoint names are interpolated into SQL, so only
@@ -65,24 +64,25 @@ before a statement runs. Savepoint support requires an active transaction.
 
 | Provider | Answer | Mechanism |
 |---|---|---|
-| JSON (`json`) | ✅ transactions | single active tx, rollback restores prior state |
+| `JsonProvider` | File backup | One active transaction; the backup covers `.json` files directly in the base directory, not nested `data/` files. |
+| `JsonTreeProvider` | `NotSupported` | Writes persist per call. |
 | SQLite | ✅ transactions + savepoints | one connection held for the tx (`Capability::Transactions`) |
 | PostgreSQL | ✅ transactions + savepoints | dedicated pooled connection, `BEGIN`/`COMMIT`/`ROLLBACK` |
 | MySQL | ✅ transactions + savepoints | dedicated pooled connection, `START TRANSACTION` |
 | MongoDB | ⛔ `NotSupported` | would need a session; says so instead of pretending |
 | Redis | ⛔ `NotSupported` | write-buffer `RedisTxStorage` is the alternative |
 
-Advertised through `Capability::Transactions` in `capabilities()` — call
-`storage.supports(Capability::Transactions)` before relying on it.
+For other drivers see the [capability matrix](../03-provider.md).
+`MongoTxStorage` and `RedisTxStorage` are separate write buffers, not
+server transactions. They queue individual inserts, updates and deletes.
+Reads, patches and bulk methods go directly to the inner store. Rollback
+discards pending operations; a failed commit may already have applied
+earlier operations in the queue.
 
 Tested by `tests/test_new_features.rs::test_json_transactions_commit` /
 `_rollback`, the rollback suites in `tests/test_provider_conformance.rs`,
 `tests/test_transaction_helper.rs` (closure helper) and
 `tests/test_savepoints.rs` (savepoints, `sql-sqlite`).
-
-## Coming soon
-
-- Compensating actions for providers without native transactions.
 
 ## See also
 
