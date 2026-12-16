@@ -3,11 +3,9 @@ pub mod aggregation;
 pub mod batch;
 pub mod cascade;
 pub mod constraints;
-pub mod document;
 #[cfg(feature = "embedded")]
 pub mod embedded;
 pub mod entity;
-pub mod error;
 pub mod events;
 pub mod field_meta;
 pub mod id;
@@ -32,9 +30,11 @@ pub mod structure;
 pub mod sync;
 pub mod tenant;
 pub mod timestamps;
-pub mod utils;
 pub mod validators;
 pub mod vector_search;
+
+mod core;
+pub use core::{document, error, utils};
 
 pub use batch::BatchResult;
 pub use cdc::{ChangeCaptureStorage, ChangeEvent, ChangeOp};
