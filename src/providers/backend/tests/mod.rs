@@ -34,6 +34,10 @@ fn every_supported_backend_round_trips_through_its_name() {
     BackendKind::Sqlite,
     BackendKind::Postgres,
     BackendKind::MySql,
+    BackendKind::Mssql,
+    BackendKind::Oracle,
+    BackendKind::DuckDb,
+    BackendKind::ClickHouse,
     BackendKind::Mongo,
     BackendKind::Redis,
     BackendKind::CouchDb,
@@ -58,6 +62,60 @@ fn the_new_backend_aliases_parse_too() {
   assert_eq!(BackendKind::parse("ES"), Some(BackendKind::Elasticsearch));
   assert_eq!(BackendKind::parse(" Influx "), Some(BackendKind::InfluxDb));
   assert_eq!(BackendKind::parse("etcd3"), None);
+}
+
+#[test]
+fn the_sql_aliases_parse_to_the_driver_they_reuse() {
+  // MariaDB and CockroachDB speak the MySQL and PostgreSQL protocols; the
+  // `sql-mariadb`/`sql-cockroach` features are aliases, not new drivers.
+  assert_eq!(BackendKind::parse("mariadb"), Some(BackendKind::MySql));
+  assert_eq!(
+    BackendKind::parse("cockroachdb"),
+    Some(BackendKind::Postgres)
+  );
+  assert_eq!(BackendKind::parse("sqlserver"), Some(BackendKind::Mssql));
+  assert_eq!(BackendKind::parse("SQL Server"), Some(BackendKind::Mssql));
+}
+
+#[test]
+fn the_extended_sql_kinds_have_their_driver_address_shapes() {
+  let parts = ConnectionParts {
+    host: "db.internal".to_string(),
+    database: "app".to_string(),
+    user: "sa".to_string(),
+    password: "s3cret".to_string(),
+    ..ConnectionParts::default()
+  };
+  assert_eq!(
+    BackendKind::Mssql.address(&parts),
+    "server=tcp:db.internal,1433;user id=sa;password=s3cret;database=app"
+  );
+  assert_eq!(
+    BackendKind::Oracle.address(&parts),
+    "sa/s3cret@//db.internal:1521/app"
+  );
+  assert_eq!(
+    BackendKind::ClickHouse.address(&parts),
+    "http://sa:s3cret@db.internal:8123/app"
+  );
+  let duck = ConnectionParts {
+    database: "/tmp/analytics.duckdb".to_string(),
+    ..ConnectionParts::default()
+  };
+  assert_eq!(BackendKind::DuckDb.address(&duck), "/tmp/analytics.duckdb");
+}
+
+#[test]
+fn an_ado_value_with_a_parser_character_is_brace_quoted() {
+  let parts = ConnectionParts {
+    host: "db.internal".to_string(),
+    password: "p;w=d".to_string(),
+    ..ConnectionParts::default()
+  };
+  assert_eq!(
+    BackendKind::Mssql.address(&parts),
+    "server=tcp:db.internal,1433;password={p;w=d}"
+  );
 }
 
 #[test]
@@ -192,6 +250,26 @@ async fn a_backend_without_its_feature_reports_it() {
       BackendKind::InfluxDb,
       "http://localhost:8086",
       cfg!(feature = "influxdb"),
+    ),
+    (
+      BackendKind::Mssql,
+      "server=tcp:localhost,1433",
+      cfg!(feature = "sql-mssql"),
+    ),
+    (
+      BackendKind::Oracle,
+      "user/password@//localhost:1521/service",
+      cfg!(feature = "sql-oracle"),
+    ),
+    (
+      BackendKind::DuckDb,
+      ":memory:",
+      cfg!(feature = "sql-duckdb"),
+    ),
+    (
+      BackendKind::ClickHouse,
+      "http://localhost:8123",
+      cfg!(feature = "sql-clickhouse"),
     ),
   ];
   for (kind, url, enabled) in cases {

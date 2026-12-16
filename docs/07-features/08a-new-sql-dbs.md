@@ -4,6 +4,9 @@ Choose the feature and import from the [provider matrix](../03-provider.md).
 Call `connect(address).await?` on the concrete type below.
 CockroachDB and MariaDB use the PostgreSQL
 and MySQL implementations respectively, including their dialect rules.
+Every driver below also has a `BackendKind` (`mssql`, `oracle`, `duckdb`,
+`clickhouse`) so the [runtime factory](../03-provider.md#runtime-factory)
+can open it by name.
 
 - **SQL Server** (`MssqlProvider`, `tiberius`) — one TDS connection per
   provider, so transactions share the session. `?` becomes `@P1…`,

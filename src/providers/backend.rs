@@ -8,6 +8,10 @@ pub enum BackendKind {
   Sqlite,
   Postgres,
   MySql,
+  Mssql,
+  Oracle,
+  DuckDb,
+  ClickHouse,
   Mongo,
   Redis,
   CouchDb,
@@ -23,7 +27,14 @@ impl BackendKind {
       "json" | "file" | "local" => Some(Self::Json),
       "sqlite" | "sqlite3" => Some(Self::Sqlite),
       "postgres" | "postgresql" | "pg" => Some(Self::Postgres),
+      // CockroachDB speaks the PostgreSQL wire protocol (`sql-cockroach`
+      // is an alias of `sql-postgres`), so it parses to the same kind.
+      "cockroach" | "cockroachdb" | "cockroach-db" => Some(Self::Postgres),
       "mysql" | "mariadb" => Some(Self::MySql),
+      "mssql" | "sqlserver" | "sql-server" | "sql_server" | "sql server" => Some(Self::Mssql),
+      "oracle" => Some(Self::Oracle),
+      "duckdb" => Some(Self::DuckDb),
+      "clickhouse" | "click-house" => Some(Self::ClickHouse),
       "mongo" | "mongodb" => Some(Self::Mongo),
       "redis" => Some(Self::Redis),
       "couchdb" | "couch" => Some(Self::CouchDb),
@@ -41,6 +52,10 @@ impl BackendKind {
       Self::Sqlite => "sqlite",
       Self::Postgres => "postgres",
       Self::MySql => "mysql",
+      Self::Mssql => "mssql",
+      Self::Oracle => "oracle",
+      Self::DuckDb => "duckdb",
+      Self::ClickHouse => "clickhouse",
       Self::Mongo => "mongodb",
       Self::Redis => "redis",
       Self::CouchDb => "couchdb",
@@ -79,9 +94,12 @@ impl BackendKind {
   pub fn scheme(self) -> &'static str {
     match self {
       Self::Json => "",
-      Self::Sqlite => "",
+      // The file-backed kinds and the two whose address is a driver DSN
+      // (ADO string for SQL Server, EZConnect for Oracle) have no url scheme.
+      Self::Sqlite | Self::DuckDb | Self::Mssql | Self::Oracle => "",
       Self::Postgres => "postgres://",
       Self::MySql => "mysql://",
+      Self::ClickHouse => "http://",
       Self::Mongo => "mongodb://",
       Self::Redis => "redis://",
       Self::CouchDb | Self::DynamoDb | Self::Elasticsearch | Self::Etcd | Self::InfluxDb => {
@@ -94,6 +112,9 @@ impl BackendKind {
     match self {
       Self::Postgres => Some(5432),
       Self::MySql => Some(3306),
+      Self::Mssql => Some(1433),
+      Self::Oracle => Some(1521),
+      Self::ClickHouse => Some(8123),
       Self::Mongo => Some(27017),
       Self::Redis => Some(6379),
       Self::CouchDb => Some(5984),
@@ -101,7 +122,7 @@ impl BackendKind {
       Self::Elasticsearch => Some(9200),
       Self::Etcd => Some(2379),
       Self::InfluxDb => Some(8086),
-      Self::Json | Self::Sqlite => None,
+      Self::Json | Self::Sqlite | Self::DuckDb => None,
     }
   }
 
@@ -109,12 +130,50 @@ impl BackendKind {
     match self {
       // A file-backed backend is addressed by the path itself.
       Self::Json => parts.database.clone(),
-      Self::Sqlite => {
+      Self::Sqlite | Self::DuckDb => {
         if parts.database.is_empty() {
           parts.host.clone()
         } else {
           parts.database.clone()
         }
+      }
+      // SQL Server takes an ADO connection string, not a url: the driver
+      // parses `server=tcp:host,port` plus the credential keys. TLS policy
+      // (`TrustServerCertificate`, a CA) is the caller's to add through a
+      // full ADO string; the composed one keeps the driver default.
+      Self::Mssql => {
+        let port = parts.port.or(self.default_port()).unwrap_or(1433);
+        let mut ado = format!("server=tcp:{},{}", host_or_localhost(parts), port);
+        if !parts.user.is_empty() {
+          ado.push_str(";user id=");
+          ado.push_str(&ado_value(&parts.user));
+        }
+        if !parts.password.is_empty() {
+          ado.push_str(";password=");
+          ado.push_str(&ado_value(&parts.password));
+        }
+        if !parts.database.is_empty() {
+          ado.push_str(";database=");
+          ado.push_str(&ado_value(&parts.database));
+        }
+        ado
+      }
+      // Oracle takes an EZConnect DSN: `user/password@//host:port/service`.
+      Self::Oracle => {
+        let port = parts.port.or(self.default_port()).unwrap_or(1521);
+        let service = if parts.database.is_empty() {
+          String::new()
+        } else {
+          format!("/{}", parts.database)
+        };
+        format!(
+          "{}/{}@//{}:{}{}",
+          parts.user,
+          parts.password,
+          host_or_localhost(parts),
+          port,
+          service
+        )
       }
       _ => {
         let mut address = String::from(self.scheme());
@@ -122,11 +181,7 @@ impl BackendKind {
           address.push_str(&credentials);
           address.push('@');
         }
-        address.push_str(if parts.host.is_empty() {
-          "localhost"
-        } else {
-          &parts.host
-        });
+        address.push_str(host_or_localhost(parts));
         let port = parts.port.or(self.default_port());
         if let Some(port) = port {
           address.push(':');
@@ -139,6 +194,26 @@ impl BackendKind {
         address
       }
     }
+  }
+}
+
+fn host_or_localhost(parts: &ConnectionParts) -> &str {
+  if parts.host.is_empty() {
+    "localhost"
+  } else {
+    &parts.host
+  }
+}
+
+// ADO values are brace-quoted when they carry a parser special character
+// (`;` `=` `:` `{` `\` `/` `[` `]`). A value holding `}` cannot be quoted
+// (the format has no escape), so it is passed through and the driver's error
+// (or the failed login) names the shape instead of a silently truncated value.
+fn ado_value(value: &str) -> String {
+  if value.contains([';', '=', ':', '{', '\\', '/', '[', ']']) && !value.contains('}') {
+    format!("{{{}}}", value)
+  } else {
+    value.to_string()
   }
 }
 
@@ -190,6 +265,51 @@ pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn 
       #[cfg(not(feature = "sql-mysql"))]
       {
         Err(missing_feature("mysql"))
+      }
+    }
+    BackendKind::Mssql => {
+      #[cfg(feature = "sql-mssql")]
+      {
+        let provider = crate::providers::sql::MssqlProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "sql-mssql"))]
+      {
+        Err(missing_feature("mssql"))
+      }
+    }
+    BackendKind::Oracle => {
+      #[cfg(feature = "sql-oracle")]
+      {
+        let provider = crate::providers::sql::OracleProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "sql-oracle"))]
+      {
+        Err(missing_feature("oracle"))
+      }
+    }
+    BackendKind::DuckDb => {
+      #[cfg(feature = "sql-duckdb")]
+      {
+        let path = strip_scheme(url, "duckdb://");
+        let provider = crate::providers::sql::DuckDbProvider::connect(path).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "sql-duckdb"))]
+      {
+        Err(missing_feature("duckdb"))
+      }
+    }
+    BackendKind::ClickHouse => {
+      #[cfg(feature = "sql-clickhouse")]
+      {
+        let provider = crate::providers::sql::ClickHouseProvider::connect(url).await?;
+        Ok(Arc::new(provider))
+      }
+      #[cfg(not(feature = "sql-clickhouse"))]
+      {
+        Err(missing_feature("clickhouse"))
       }
     }
     BackendKind::Mongo => {
@@ -301,7 +421,7 @@ pub async fn connect_by_name(name: &str, url: &str) -> OrmResult<Arc<dyn Storage
   connect_backend(kind, url).await
 }
 
-#[cfg(any(feature = "sql-sqlite", test))]
+#[cfg(any(feature = "sql-sqlite", feature = "sql-duckdb", test))]
 fn strip_scheme<'a>(url: &'a str, scheme: &'a str) -> &'a str {
   url.strip_prefix(scheme).unwrap_or(url)
 }

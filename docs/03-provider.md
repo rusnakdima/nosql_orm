@@ -32,6 +32,10 @@ name, then calls `connect_backend(kind, url)`. An unknown name returns
 | `sql-sqlite` | `Sqlite` | `sqlite` | `SqliteProvider` | `transactions`, `indexes`, `raw_queries` |
 | `sql-postgres` | `Postgres` | `postgres` | `PostgresProvider` | `transactions`, `indexes`, `raw_queries` |
 | `sql-mysql` | `MySql` | `mysql` | `MySqlProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-mssql` | `Mssql` | `mssql` | `MssqlProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-oracle` | `Oracle` | `oracle` | `OracleProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-duckdb` | `DuckDb` | `duckdb` | `DuckDbProvider` | `transactions`, `indexes`, `raw_queries` |
+| `sql-clickhouse` | `ClickHouse` | `clickhouse` | `ClickHouseProvider` | `indexes`, `raw_queries` |
 | `mongo` | `Mongo` | `mongodb` | `MongoProvider` | `indexes`, `aggregation` |
 | `redis` | `Redis` | `redis` | `RedisProvider` | — |
 | `couchdb` | `CouchDb` | `couchdb` | `CouchDbProvider` | — |
@@ -59,6 +63,14 @@ let users: Repository<User, _> = Repository::new(backend);
   with `sqlite://`. **PostgreSQL**, **MySQL** and **Redis** take connection
   URLs. `BackendKind::address` keeps password-only Redis credentials in
   `:password@` form. `mariadb` parses as `MySql`.
+- **SQL Server** takes an ADO connection string
+  (`server=tcp:host,1433;user id=…;password=…;database=…`); values carrying a
+  parser character are brace-quoted. TLS options (`TrustServerCertificate`,
+  a CA) are not composed: pass a full ADO string when the server's
+  certificate is not trusted by the host. **Oracle** takes an EZConnect DSN
+  (`user/password@//host:1521/service`), **DuckDB** a file path (like
+  SQLite, optionally prefixed with `duckdb://`) and **ClickHouse** an HTTP
+  URL. `cockroachdb` parses as `Postgres`.
 - **MongoDB** and **InfluxDB** use the first URL path component for the
   database, defaulting to `nosql_orm`. **etcd** uses it as a key prefix.
   For etcd and InfluxDB the driver receives the endpoint without that path.
@@ -76,10 +88,6 @@ protocol implementations.
 | Feature | Import | Advertised capabilities |
 |---|---|---|
 | `json` | `providers::JsonTreeProvider` | — |
-| `sql-mssql` | `MssqlProvider` | `transactions`, `indexes`, `raw_queries` |
-| `sql-oracle` | `OracleProvider` | `transactions`, `indexes`, `raw_queries` |
-| `sql-duckdb` | `DuckDbProvider` | `transactions`, `indexes`, `raw_queries` |
-| `sql-clickhouse` | `ClickHouseProvider` | `indexes`, `raw_queries` |
 | `sql-cockroach` | `new_providers::CockroachProvider` (PostgreSQL) | `transactions`, `indexes`, `raw_queries` |
 | `sql-mariadb` | `new_providers::MariaDbProvider` (MySQL) | `transactions`, `indexes`, `raw_queries` |
 | `pgvector` | `PgVectorProvider` | — |
