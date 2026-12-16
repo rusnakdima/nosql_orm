@@ -1,6 +1,41 @@
-//! T9.9 / nosql_orm CI — verifies the json_tree refactor preserved storage
-//! trait surface and removed unused id/base plumbing. Compile-coded pass/fail.
+//! Public provider contracts and JSON tree storage behavior.
 use nosql_orm::providers::json_tree::JsonTreeProvider;
+
+#[tokio::test]
+async fn prelude_storage_forwards_to_the_public_backend() {
+  use nosql_orm::prelude::{JsonProvider, Storage};
+  use nosql_orm::provider::{Capability, ConnectionHealth, StorageBackend};
+  use std::sync::Arc;
+
+  let root = tempfile::tempdir().unwrap();
+  let backend: Arc<dyn StorageBackend> = Arc::new(JsonProvider::new(root.path()).await.unwrap());
+  let doc = serde_json::json!({"id":"one","value":1});
+  Storage::insert(&backend, "items", doc.clone())
+    .await
+    .unwrap();
+  assert_eq!(
+    backend.as_ref().find_by_id("items", "one").await.unwrap(),
+    Some(doc)
+  );
+  assert!(Storage::supports(&backend, Capability::Transactions));
+  let health: ConnectionHealth = backend.health().await.unwrap();
+  assert_eq!(
+    Storage::health_check(&backend).await.unwrap(),
+    health.healthy
+  );
+}
+
+#[test]
+fn public_savepoint_validator_requires_an_identifier() {
+  use nosql_orm::prelude::OrmError;
+  use nosql_orm::provider::validate_savepoint_name;
+
+  assert!(validate_savepoint_name("_batch_1").is_ok());
+  assert!(matches!(
+    validate_savepoint_name("1batch"),
+    Err(OrmError::InvalidInput(_))
+  ));
+}
 
 #[test]
 fn json_tree_provider_has_no_id_base_plumbing() {
