@@ -7,34 +7,35 @@ pub mod constraints;
 pub mod embedded;
 pub mod entity;
 pub mod events;
-pub mod field_meta;
 pub mod id;
 #[cfg(feature = "inheritance")]
 pub mod inheritance;
 #[cfg(feature = "lazy")]
 pub mod lazy;
-pub mod macros;
 pub mod migrations;
-pub mod model_helper;
 pub mod nosql_index;
 pub mod provider;
 pub mod query;
-pub mod redis_tx;
 pub mod relations;
 pub mod repository;
 pub mod schema;
 pub mod search;
-pub mod soft_delete;
 pub mod sql;
 pub mod structure;
+pub mod validators;
+
+// Not yet grouped: each moves into its module in a later phase.
+pub mod macros;
+pub mod redis_tx;
 pub mod sync;
 pub mod tenant;
-pub mod timestamps;
-pub mod validators;
 pub mod vector_search;
 
 mod core;
 pub use core::{document, error, utils};
+
+mod model;
+pub use model::{field_meta, model_helper, soft_delete, timestamps};
 
 pub use batch::BatchResult;
 pub use cdc::{ChangeCaptureStorage, ChangeEvent, ChangeOp};
