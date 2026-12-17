@@ -29,6 +29,25 @@ pub struct JsonProviderConfig {
   // Optional 3NF structure contract. Collections absent from it keep the
   // provider's historic behavior byte-for-byte.
   pub structure_manifest: Option<StructureManifest>,
+  // Whether a writable provider claims the store's exclusive process lock
+  // (see `RootLockMode`).
+  pub root_lock: RootLockMode,
+}
+
+// One process owns a JSON store folder: the provider caches each collection in
+// memory and flushes the whole file, so a second process writing the same
+// folder silently drops the first one's rows. A writable provider therefore
+// holds an advisory exclusive lock for its lifetime; opens inside one process
+// share it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootLockMode {
+  // The default for a store this process may write.
+  #[default]
+  Exclusive,
+  // No lock. Correct for a provider that only reads, and for a root several
+  // sibling programs open by design (the shared identity store): an exclusive
+  // lock there would refuse the second app instead of protecting it.
+  None,
 }
 
 impl JsonProviderConfig {
@@ -45,6 +64,7 @@ impl JsonProviderConfig {
       base_dir: final_path,
       cache_config: JsonCacheConfig::default(),
       structure_manifest: None,
+      root_lock: RootLockMode::default(),
     }
   }
 
@@ -55,6 +75,11 @@ impl JsonProviderConfig {
 
   pub fn with_structure_manifest(mut self, manifest: StructureManifest) -> Self {
     self.structure_manifest = Some(manifest);
+    self
+  }
+
+  pub fn with_root_lock(mut self, mode: RootLockMode) -> Self {
+    self.root_lock = mode;
     self
   }
 }

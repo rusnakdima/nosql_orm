@@ -15,11 +15,11 @@ pub(super) type Store = Arc<RwLock<HashMap<String, Vec<Value>>>>;
 
 // The JSON provider keeps each collection in memory as its authoritative
 // state and flushes the whole collection to one file. One process owns a
-// folder: the provider does not detect writes made by another process to the
-// same files, so two processes sharing a data directory must not both write
-// (last whole-file flush wins). Within a process, flushes of one collection
-// are serialised and each flush is a temp-file write plus rename, so a crash
-// never leaves a torn collection file.
+// folder: a writable provider holds the store's exclusive process lock (see
+// `lock`), so a second process is refused instead of silently losing the
+// first one's rows on its next whole-file flush. Within a process, flushes of
+// one collection are serialised and each flush is a temp-file write plus
+// rename, so a crash never leaves a torn collection file.
 #[derive(Clone)]
 pub struct JsonProvider {
   pub(super) base_dir: PathBuf,
@@ -36,6 +36,9 @@ pub struct JsonProvider {
   flush_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
   // Optional 3NF contract. Never set by default; see config builder.
   structure_manifest: Arc<RwLock<Option<StructureManifest>>>,
+  // The store's process lock, held until this provider (and every clone) is
+  // dropped. None for read-only or deliberately shared roots.
+  _root_lock: Option<Arc<super::lock::RootLock>>,
 }
 
 impl JsonProvider {
@@ -45,6 +48,12 @@ impl JsonProvider {
 
   pub async fn with_config(config: JsonProviderConfig) -> OrmResult<Self> {
     tokio::fs::create_dir_all(&config.base_dir).await?;
+    // Claim the store before anything reads it: a second writer must be
+    // refused, never silently overwrite this one's collections.
+    let root_lock = match config.root_lock {
+      super::config::RootLockMode::Exclusive => Some(super::lock::acquire(&config.base_dir)?),
+      super::config::RootLockMode::None => None,
+    };
 
     // The index file lives beside the collections; a folder written by an
     // older version keeps its index file in the base directory, which is
@@ -94,6 +103,7 @@ impl JsonProvider {
       transaction_state: Arc::new(Mutex::new(None)),
       flush_locks: Arc::new(Mutex::new(HashMap::new())),
       structure_manifest: Arc::new(RwLock::new(config.structure_manifest)),
+      _root_lock: root_lock,
     })
   }
 
