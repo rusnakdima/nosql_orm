@@ -409,7 +409,7 @@ impl SchemaIntrospection for MySqlProvider {
 
 // Raw execution against one connection, shared by the pool and the active
 // transaction connection so raw SQL inside a transaction joins it.
-async fn execute_raw_on(
+async fn execute_raw_on_mysql(
   conn: &mut mysql_async::Conn,
   query: &str,
   params: &Vec<mysql_async::Value>,
@@ -468,11 +468,11 @@ impl AdminCommands for MySqlProvider {
     {
       let mut tx_guard = self.tx_connection.lock().await;
       if let Some(conn) = tx_guard.as_mut() {
-        return execute_raw_on(conn, query, &params_tuple).await;
+        return execute_raw_on_mysql(conn, query, &params_tuple).await;
       }
     }
     let mut conn = map_err_connection(self.pool.get_conn().await)?;
-    execute_raw_on(&mut conn, query, &params_tuple).await
+    execute_raw_on_mysql(&mut conn, query, &params_tuple).await
   }
 
   async fn create_collection(

@@ -203,7 +203,7 @@ fn tiberius_row_to_json(row: &tiberius::Row) -> Value {
     } else if let Ok(Some(v)) = row.try_get::<bool, _>(index) {
       serde_json::json!(v)
     } else if let Ok(Some(v)) = row.try_get::<&[u8], _>(index) {
-      Value::String(crate::providers::sql::utils::base64_encode(v))
+      Value::String(crate::providers::sql::utils::bytes_to_base64(v))
     } else {
       Value::Null
     };

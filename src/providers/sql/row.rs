@@ -1,5 +1,5 @@
 #[cfg(any(feature = "sql-sqlite", feature = "sql-postgres"))]
-use crate::providers::sql::utils::base64_encode;
+use crate::providers::sql::utils::bytes_to_base64;
 #[cfg(any(
   feature = "sql-sqlite",
   feature = "sql-mysql",
@@ -24,7 +24,7 @@ pub fn row_to_json_sqlite(row: &rusqlite::Row) -> Result<Value, rusqlite::Error>
         serde_json::json!(std::str::from_utf8(s).unwrap_or(""))
       }
       Ok(ValueRef::Blob(b)) => {
-        serde_json::json!(base64_encode(b))
+        serde_json::json!(bytes_to_base64(b))
       }
       Err(e) => return Err(e),
     };
@@ -136,7 +136,7 @@ pub fn row_to_json_postgres(row: &tokio_postgres::Row) -> Value {
         .flatten()),
       Type::BYTEA => row
         .get::<_, Option<Vec<u8>>>(i)
-        .map(|b| serde_json::json!(base64_encode(&b)))
+        .map(|b| serde_json::json!(bytes_to_base64(&b)))
         .unwrap_or(Value::Null),
       _ => Value::Null,
     };

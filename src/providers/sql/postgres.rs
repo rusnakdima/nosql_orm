@@ -393,7 +393,7 @@ fn to_postgres_param(value: &Value) -> Box<dyn tokio_postgres::types::ToSql + Sy
 
 // Raw execution against one connection, shared by the pool and the active
 // transaction connection so raw SQL inside a transaction joins it.
-async fn execute_raw_on(
+async fn execute_raw_on_postgres(
   client: &tokio_postgres::Client,
   query: &str,
   param_refs: &[&(dyn tokio_postgres::types::ToSql + Sync)],
@@ -450,11 +450,11 @@ impl AdminCommands for PostgresProvider {
     // connection, or a rollback would silently keep its effects.
     let tx_guard = self.tx_connection.lock().await;
     if let Some(client) = tx_guard.as_ref() {
-      return execute_raw_on(client, query, &param_refs).await;
+      return execute_raw_on_postgres(client, query, &param_refs).await;
     }
     drop(tx_guard);
     let client = map_err_connection(self.pool.get().await)?;
-    execute_raw_on(&client, query, &param_refs).await
+    execute_raw_on_postgres(&client, query, &param_refs).await
   }
 
   async fn create_collection(

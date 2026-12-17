@@ -157,7 +157,9 @@ fn pointer_segments(path: &str) -> OrmResult<Vec<String>> {
   )
 }
 
-fn apply_patch(doc: &mut Value, ops: &[JsonPatchOp]) -> OrmResult<()> {
+// RFC 6902 JSON Patch over `doc`. Distinct from `crate::utils::apply_patch`,
+// which merges one provider update document (`$inc` + shallow merge).
+fn apply_json_patch(doc: &mut Value, ops: &[JsonPatchOp]) -> OrmResult<()> {
   for op in ops {
     match op {
       JsonPatchOp::Add { path, value } => {
@@ -294,7 +296,7 @@ impl JsonMigration {
           let mut doc = Storage::find_by_id(provider, &collection, &id)
             .await?
             .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
-          apply_patch(&mut doc, &patch)?;
+          apply_json_patch(&mut doc, &patch)?;
           Storage::update(provider, &collection, &id, doc).await?;
         }
         JsonMigrationOp::Delete { collection, id } => {

@@ -242,7 +242,7 @@ fn oracle_row_to_json(row: &oracle::Row, columns: &[(String, OracleType)]) -> Va
         .unwrap_or(Value::Null),
       OracleType::Raw(_) | OracleType::BLOB | OracleType::LongRaw | OracleType::BFILE => row
         .get::<usize, Vec<u8>>(index)
-        .map(|bytes| Value::String(crate::providers::sql::utils::base64_encode(&bytes)))
+        .map(|bytes| Value::String(crate::providers::sql::utils::bytes_to_base64(&bytes)))
         .unwrap_or(Value::Null),
       OracleType::Date
       | OracleType::Timestamp(_)
@@ -289,7 +289,7 @@ fn oracle_fallback_json(row: &oracle::Row, index: usize) -> Value {
     return serde_json::json!(value);
   }
   if let Ok(bytes) = row.get::<usize, Vec<u8>>(index) {
-    return Value::String(crate::providers::sql::utils::base64_encode(&bytes));
+    return Value::String(crate::providers::sql::utils::bytes_to_base64(&bytes));
   }
   Value::Null
 }

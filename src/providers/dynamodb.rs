@@ -12,7 +12,8 @@ use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
 
-fn sha256_hex(data: &[u8]) -> String {
+// SigV4 payload/canonical-request digest over raw bytes.
+fn aws_sha256_hex(data: &[u8]) -> String {
   use ring::digest;
   let d = digest::digest(&digest::SHA256, data);
   hex_encode(d.as_ref())
@@ -118,7 +119,7 @@ impl DynamoDbProvider {
     if self.session_token.is_some() {
       // not included for simplicity
     }
-    let payload_hash = sha256_hex(body.as_bytes());
+    let payload_hash = aws_sha256_hex(body.as_bytes());
 
     let canonical_request = format!(
       "POST\n{}\n{}\n{}\n{}\n{}",
@@ -130,7 +131,7 @@ impl DynamoDbProvider {
       "AWS4-HMAC-SHA256\n{}\n{}\n{}",
       timestamp,
       credential_scope,
-      sha256_hex(canonical_request.as_bytes())
+      aws_sha256_hex(canonical_request.as_bytes())
     );
 
     let k_date = hmac_sha256(

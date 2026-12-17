@@ -133,7 +133,9 @@ fn duckdb_value_to_json(row: &duckdb::Row, index: usize) -> Value {
     Ok(ValueRef::Float(v)) => serde_json::json!(v),
     Ok(ValueRef::Double(v)) => serde_json::json!(v),
     Ok(ValueRef::Text(bytes)) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
-    Ok(ValueRef::Blob(bytes)) => Value::String(crate::providers::sql::utils::base64_encode(bytes)),
+    Ok(ValueRef::Blob(bytes)) => {
+      Value::String(crate::providers::sql::utils::bytes_to_base64(bytes))
+    }
     Ok(other) => Value::String(format!("{:?}", other)),
   }
 }

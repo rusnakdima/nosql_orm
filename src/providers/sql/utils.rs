@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose, Engine as _};
 
-pub fn base64_encode(data: &[u8]) -> String {
+// Standard-alphabet, padded base64 of raw bytes (SQL blob columns).
+pub fn bytes_to_base64(data: &[u8]) -> String {
   general_purpose::STANDARD.encode(data)
 }
 
