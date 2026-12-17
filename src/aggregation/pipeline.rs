@@ -1,4 +1,4 @@
-use crate::error::OrmResult;
+use crate::error::{OrmError, OrmResult};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -7,10 +7,20 @@ pub struct AggregationPipeline {
   stages: Vec<Stage>,
 }
 
-impl From<Vec<Value>> for AggregationPipeline {
-  fn from(pipeline: Vec<Value>) -> Self {
-    let stages = pipeline.into_iter().filter_map(Stage::from_value).collect();
-    Self { stages }
+impl TryFrom<Vec<Value>> for AggregationPipeline {
+  type Error = OrmError;
+
+  // Rejects an unknown stage instead of silently dropping it: a pipeline
+  // that quietly loses a stage returns wrong results without an error.
+  fn try_from(pipeline: Vec<Value>) -> OrmResult<Self> {
+    let mut stages = Vec::with_capacity(pipeline.len());
+    for value in pipeline {
+      let stage = Stage::from_value(value.clone()).ok_or_else(|| {
+        OrmError::InvalidInput(format!("unsupported aggregation stage: {}", value))
+      })?;
+      stages.push(stage);
+    }
+    Ok(Self { stages })
   }
 }
 
@@ -204,7 +214,11 @@ impl Stage {
       Stage::Skip(n) => serde_json::json!({ "$skip": n }),
       Stage::Project(fields) => serde_json::json!({ "$project": fields }),
       Stage::ReplaceRoot { new_root } => {
-        serde_json::json!({ "$replaceRoot": { "newRoot": format!("${}", new_root) } })
+        let new_root = match new_root {
+          Value::String(field) => Value::String(format!("${}", field)),
+          other => other.clone(),
+        };
+        serde_json::json!({ "$replaceRoot": { "newRoot": new_root } })
       }
     }
   }
@@ -247,9 +261,19 @@ impl Stage {
           "$limit" => stage_value.as_i64().map(|n| Stage::Limit(n as u64)),
           "$skip" => stage_value.as_i64().map(|n| Stage::Skip(n as u64)),
           "$project" => Some(Stage::Project(stage_value.clone())),
-          "replaceRoot" => Some(Stage::ReplaceRoot {
-            new_root: stage_value.clone(),
-          }),
+          // `to_value` emits the `$`-prefixed spelling; accept both and store
+          // the bare value so the round trip is stable.
+          "$replaceRoot" | "replaceRoot" => {
+            let new_root = stage_value
+              .get("newRoot")
+              .cloned()
+              .unwrap_or_else(|| stage_value.clone());
+            let new_root = match new_root {
+              Value::String(field) => Value::String(field.trim_start_matches('$').to_string()),
+              other => other,
+            };
+            Some(Stage::ReplaceRoot { new_root })
+          }
           _ => None,
         }
       } else {
@@ -300,12 +324,9 @@ impl Stage {
       }
       Stage::Sort { field, ascending } => {
         let mut sorted = docs;
+        // Real value ordering (10 sorts after 9), not string ordering.
         sorted.sort_by(|a, b| {
-          let cmp = a
-            .get(field)
-            .map(|v| v.to_string())
-            .unwrap_or_default()
-            .cmp(&b.get(field).map(|v| v.to_string()).unwrap_or_default());
+          let cmp = crate::utils::compare_values(a.get(field), b.get(field));
           if *ascending {
             cmp
           } else {
@@ -469,12 +490,23 @@ pub trait Aggregation {
 fn value_matches(filter: &Value, doc: &Value) -> bool {
   if let Some(obj) = filter.as_object() {
     for (key, val) in obj {
-      if let Some(doc_val) = doc.get(key) {
-        if !value_matches_single(doc_val, val) {
-          return false;
+      match doc.get(key) {
+        Some(doc_val) => {
+          if !value_matches_single(doc_val, val) {
+            return false;
+          }
         }
-      } else {
-        return false;
+        None => {
+          // A missing field only matches an explicit `$exists: false`.
+          let absent_ok = val
+            .as_object()
+            .and_then(|o| o.get("$exists"))
+            .and_then(Value::as_bool)
+            == Some(false);
+          if !absent_ok {
+            return false;
+          }
+        }
       }
     }
     true
@@ -540,9 +572,9 @@ fn value_matches_single(doc_val: &Value, filter_val: &Value) -> bool {
           return true;
         }
         "$exists" => {
-          let exists = !doc_val.is_null();
-          let target = op_val.as_bool().unwrap_or(true);
-          return exists == target;
+          // The field is present here (a missing field is handled by
+          // value_matches), even when its value is null.
+          return op_val.as_bool().unwrap_or(true);
         }
         "$regex" | "$like" => {
           if let (Some(pattern), Some(doc_str)) = (op_val.as_str(), doc_val.as_str()) {

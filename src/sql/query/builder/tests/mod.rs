@@ -93,6 +93,57 @@ fn test_filter_params_keep_injection_as_a_value() {
 }
 
 #[test]
+fn test_null_filters_use_is_null() {
+  use crate::query::Filter;
+  use serde_json::json;
+
+  let builder = SqlQueryBuilder::new(SqlDialect::PostgreSQL);
+  let cases = [
+    (
+      Filter::Eq("email".to_string(), json!(null)),
+      "\"email\" IS NULL",
+    ),
+    (
+      Filter::Ne("email".to_string(), json!(null)),
+      "\"email\" IS NOT NULL",
+    ),
+    (Filter::IsNull("email".to_string()), "\"email\" IS NULL"),
+    (
+      Filter::IsNotNull("email".to_string()),
+      "\"email\" IS NOT NULL",
+    ),
+  ];
+
+  for (filter, expected) in cases {
+    let sql = builder
+      .filter_to_sql(&filter)
+      .expect("filter_to_sql failed");
+    assert_eq!(sql, expected);
+    // A null comparison binds no parameter.
+    let (sql, params) = builder
+      .filter_to_sql_params(&filter)
+      .expect("filter_to_sql_params failed");
+    assert_eq!(sql, expected);
+    assert!(params.is_empty());
+  }
+}
+
+#[test]
+fn test_contains_escapes_like_wildcards() {
+  use crate::query::Filter;
+  use serde_json::json;
+
+  let builder = SqlQueryBuilder::new(SqlDialect::SQLite);
+  let filter = Filter::Contains("name".to_string(), "50%_off".to_string());
+  let (sql, params) = builder
+    .filter_to_sql_params(&filter)
+    .expect("filter_to_sql_params failed");
+  // The value is a literal: % and _ inside it must not act as wildcards.
+  assert_eq!(sql, "\"name\" LIKE ? ESCAPE '\\'");
+  assert_eq!(params, vec![json!("%50\\%\\_off%")]);
+}
+
+#[test]
 fn test_mysql_escapes_backslashes_and_control_characters() {
   let builder = SqlQueryBuilder::new(SqlDialect::MySQL);
   let literal = builder.value_to_sql(&serde_json::json!("a\\b\n'c"));

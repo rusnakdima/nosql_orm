@@ -101,6 +101,108 @@ async fn stored_value_is_ciphertext_and_token_is_deterministic() {
 }
 
 #[tokio::test]
+async fn same_plaintext_encrypts_to_different_ciphertexts() {
+  let dir = tempdir().unwrap();
+  let store = encrypted_store(dir.path()).await;
+
+  store
+    .insert("users", json!({"id": "1", "email": "alice@example.com"}))
+    .await
+    .unwrap();
+  store
+    .insert("users", json!({"id": "2", "email": "alice@example.com"}))
+    .await
+    .unwrap();
+
+  let raw = JsonProvider::new(dir.path()).await.unwrap();
+  let first = raw.find_by_id("users", "1").await.unwrap().unwrap();
+  let second = raw.find_by_id("users", "2").await.unwrap().unwrap();
+
+  // A reused AES-GCM nonce under one key leaks plaintext and enables tag
+  // forgery, so equal plaintexts must never produce equal ciphertexts.
+  assert_ne!(first["email"], second["email"]);
+
+  // Both still decrypt through the store.
+  assert_eq!(
+    store.find_by_id("users", "1").await.unwrap().unwrap()["email"],
+    "alice@example.com"
+  );
+  assert_eq!(
+    store.find_by_id("users", "2").await.unwrap().unwrap()["email"],
+    "alice@example.com"
+  );
+}
+
+#[tokio::test]
+async fn tampered_ciphertext_is_an_error() {
+  let dir = tempdir().unwrap();
+  let store = encrypted_store(dir.path()).await;
+  store
+    .insert("users", json!({"id": "1", "email": "alice@example.com"}))
+    .await
+    .unwrap();
+
+  let raw = JsonProvider::new(dir.path()).await.unwrap();
+  let mut doc = raw.find_by_id("users", "1").await.unwrap().unwrap();
+  let ciphertext = doc["email"].as_str().unwrap().to_string();
+  let encoded = ciphertext.strip_prefix("enc:").unwrap();
+  let encoded = encoded.strip_prefix("v2:").unwrap_or(encoded);
+  let prefix = &ciphertext[..ciphertext.len() - encoded.len()];
+  let mut decoded = base64::engine::general_purpose::STANDARD
+    .decode(encoded)
+    .unwrap();
+  decoded[0] ^= 0x01;
+  doc["email"] = json!(format!(
+    "{}{}",
+    prefix,
+    base64::engine::general_purpose::STANDARD.encode(&decoded)
+  ));
+  raw.update("users", "1", doc).await.unwrap();
+
+  // Re-open over the tampered file (the original store still caches the
+  // untampered row). Authentication failure must surface, not pass the
+  // ciphertext through.
+  drop(store);
+  let key = Arc::new(StaticKeyProvider::new(vec![7u8; 32]).unwrap()) as Arc<dyn KeyProvider>;
+  let reloaded = EncryptedStorage::new(
+    JsonProvider::new(dir.path()).await.unwrap(),
+    key,
+    vec!["email".to_string()],
+  );
+  assert!(reloaded.find_by_id("users", "1").await.is_err());
+}
+
+#[tokio::test]
+async fn legacy_fixed_nonce_ciphertext_still_decrypts() {
+  use base64::engine::general_purpose::STANDARD as B64;
+  use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+
+  // Values written before the random nonce carry no version marker and use
+  // the zero nonce; they must keep decrypting after the format change.
+  let key_bytes = [7u8; 32];
+  let plaintext = "legacy@example.com";
+  let less_safe = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key_bytes).unwrap());
+  let nonce = Nonce::assume_unique_for_key([0u8; 12]);
+  let mut in_out = plaintext.as_bytes().to_vec();
+  less_safe
+    .seal_in_place_append_tag(nonce, Aad::empty(), &mut in_out)
+    .unwrap();
+  let legacy = format!("enc:{}", B64.encode(&in_out));
+
+  let dir = tempdir().unwrap();
+  let inner = JsonProvider::new(dir.path()).await.unwrap();
+  inner
+    .insert("users", json!({"id": "1", "email": legacy}))
+    .await
+    .unwrap();
+  let key = Arc::new(StaticKeyProvider::new(key_bytes.to_vec()).unwrap()) as Arc<dyn KeyProvider>;
+  let store = EncryptedStorage::new(inner, key, vec!["email".to_string()]);
+
+  let found = store.find_by_id("users", "1").await.unwrap().unwrap();
+  assert_eq!(found["email"], plaintext);
+}
+
+#[tokio::test]
 async fn count_and_delete_many_rewrite_searchable_filters() {
   let dir = tempdir().unwrap();
   let store = encrypted_store(dir.path()).await;

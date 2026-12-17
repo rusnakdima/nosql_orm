@@ -9,6 +9,7 @@ use crate::query::Filter;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ring::aead::{Aad, LessSafeKey, UnboundKey, AES_256_GCM};
+use ring::rand::SecureRandom;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -101,27 +102,75 @@ fn hmac_tag(key: &[u8], plaintext: &str) -> String {
   format!("hmac:{}", B64.encode(tag.as_ref()))
 }
 
+// Stored format. New values: `enc:v2:<base64(nonce || ciphertext+tag)>` with
+// a fresh random 96-bit nonce per encryption (a GCM nonce must never repeat
+// under one key). Legacy values are `enc:<base64(ciphertext+tag)>` encrypted
+// with the zero nonce; they still decrypt and are rewritten on the next write.
+const VALUE_PREFIX: &str = "enc:";
+const VERSION_PREFIX: &str = "v2:";
+const NONCE_LEN: usize = 12;
+
 fn encrypt_value(key: &[u8], plaintext: &str) -> OrmResult<String> {
   let unbound = UnboundKey::new(&AES_256_GCM, key)
     .map_err(|_| OrmError::Encryption("invalid key".to_string()))?;
   let key = LessSafeKey::new(unbound);
-  // Use a fixed nonce for simplicity (production should use random nonces)
-  let nonce = ring::aead::Nonce::assume_unique_for_key([0u8; 12]);
+
+  let mut nonce_bytes = [0u8; NONCE_LEN];
+  ring::rand::SystemRandom::new()
+    .fill(&mut nonce_bytes)
+    .map_err(|_| OrmError::Encryption("nonce generation failed".to_string()))?;
+  let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_bytes);
+
   let mut in_out = plaintext.as_bytes().to_vec();
   key
     .seal_in_place_append_tag(nonce, Aad::empty(), &mut in_out)
     .map_err(|_| OrmError::Encryption("seal failed".to_string()))?;
-  Ok(B64.encode(&in_out))
+
+  let mut payload = nonce_bytes.to_vec();
+  payload.extend_from_slice(&in_out);
+  Ok(format!(
+    "{}{}{}",
+    VALUE_PREFIX,
+    VERSION_PREFIX,
+    B64.encode(payload)
+  ))
 }
 
-fn decrypt_value(key: &[u8], ciphertext: &str) -> OrmResult<String> {
+fn decrypt_value(key: &[u8], value: &str) -> OrmResult<String> {
   let unbound = UnboundKey::new(&AES_256_GCM, key)
     .map_err(|_| OrmError::Encryption("invalid key".to_string()))?;
   let key = LessSafeKey::new(unbound);
-  let nonce = ring::aead::Nonce::assume_unique_for_key([0u8; 12]);
-  let mut data = B64
-    .decode(ciphertext)
-    .map_err(|e| OrmError::Encryption(format!("base64 decode: {}", e)))?;
+
+  let payload = value
+    .strip_prefix(VALUE_PREFIX)
+    .ok_or_else(|| OrmError::Encryption("not an encrypted value".to_string()))?;
+
+  let (nonce, mut data) = if let Some(versioned) = payload.strip_prefix(VERSION_PREFIX) {
+    let raw = B64
+      .decode(versioned)
+      .map_err(|e| OrmError::Encryption(format!("base64 decode: {}", e)))?;
+    if raw.len() < NONCE_LEN {
+      return Err(OrmError::Encryption("ciphertext too short".to_string()));
+    }
+    let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
+    let nonce: [u8; NONCE_LEN] = nonce
+      .try_into()
+      .map_err(|_| OrmError::Encryption("invalid nonce length".to_string()))?;
+    (
+      ring::aead::Nonce::assume_unique_for_key(nonce),
+      ciphertext.to_vec(),
+    )
+  } else {
+    // Legacy value: zero nonce, no version marker.
+    let data = B64
+      .decode(payload)
+      .map_err(|e| OrmError::Encryption(format!("base64 decode: {}", e)))?;
+    (
+      ring::aead::Nonce::assume_unique_for_key([0u8; NONCE_LEN]),
+      data,
+    )
+  };
+
   let plaintext = key
     .open_in_place(nonce, Aad::empty(), &mut data)
     .map_err(|_| OrmError::Encryption("open failed".to_string()))?;
@@ -204,7 +253,7 @@ impl<P: Storage> EncryptedStorage<P> {
     self.inner.create_index(collection, &index).await
   }
 
-  fn encrypt_doc(&self, mut doc: Value) -> Value {
+  fn encrypt_doc(&self, mut doc: Value) -> OrmResult<Value> {
     let key = self.key_provider.key_bytes();
     if let Some(obj) = doc.as_object_mut() {
       // Tag from the plaintext, before the field itself is encrypted.
@@ -216,24 +265,22 @@ impl<P: Storage> EncryptedStorage<P> {
       }
       for field in &self.fields {
         if let Some(Value::String(s)) = obj.get(field) {
-          if let Ok(enc) = encrypt_value(key, s) {
-            obj.insert(field.clone(), Value::String(format!("enc:{}", enc)));
-          }
+          let enc = encrypt_value(key, s)?;
+          obj.insert(field.clone(), Value::String(enc));
         }
       }
     }
-    doc
+    Ok(doc)
   }
 
-  fn decrypt_doc(&self, mut doc: Value) -> Value {
+  fn decrypt_doc(&self, mut doc: Value) -> OrmResult<Value> {
     let key = self.key_provider.key_bytes();
     if let Some(obj) = doc.as_object_mut() {
       for field in &self.fields {
         if let Some(Value::String(s)) = obj.get(field) {
-          if let Some(ct) = s.strip_prefix("enc:") {
-            if let Ok(dec) = decrypt_value(key, ct) {
-              obj.insert(field.clone(), Value::String(dec));
-            }
+          if s.starts_with(VALUE_PREFIX) {
+            let dec = decrypt_value(key, s)?;
+            obj.insert(field.clone(), Value::String(dec));
           }
         }
       }
@@ -242,21 +289,24 @@ impl<P: Storage> EncryptedStorage<P> {
         obj.remove(&token_field(field));
       }
     }
-    doc
+    Ok(doc)
   }
 }
 
 #[async_trait]
 impl<P: Storage> Storage for EncryptedStorage<P> {
   async fn insert(&self, collection: &str, doc: Value) -> OrmResult<Value> {
-    let doc = self.encrypt_doc(doc);
+    let doc = self.encrypt_doc(doc)?;
     let result = self.inner.insert(collection, doc).await?;
-    Ok(self.decrypt_doc(result))
+    self.decrypt_doc(result)
   }
 
   async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>> {
     let result = self.inner.find_by_id(collection, id).await?;
-    Ok(result.map(|d| self.decrypt_doc(d)))
+    match result {
+      Some(doc) => Ok(Some(self.decrypt_doc(doc)?)),
+      None => Ok(None),
+    }
   }
 
   async fn find_many(
@@ -280,19 +330,22 @@ impl<P: Storage> Storage for EncryptedStorage<P> {
         sort_asc,
       )
       .await?;
-    Ok(docs.into_iter().map(|d| self.decrypt_doc(d)).collect())
+    docs
+      .into_iter()
+      .map(|d| self.decrypt_doc(d))
+      .collect::<OrmResult<Vec<_>>>()
   }
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value> {
-    let doc = self.encrypt_doc(doc);
+    let doc = self.encrypt_doc(doc)?;
     let result = self.inner.update(collection, id, doc).await?;
-    Ok(self.decrypt_doc(result))
+    self.decrypt_doc(result)
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
-    let patch = self.encrypt_doc(patch);
+    let patch = self.encrypt_doc(patch)?;
     let result = self.inner.patch(collection, id, patch).await?;
-    Ok(self.decrypt_doc(result))
+    self.decrypt_doc(result)
   }
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
@@ -315,7 +368,7 @@ impl<P: Storage> Storage for EncryptedStorage<P> {
     updates: Value,
   ) -> OrmResult<usize> {
     let rewritten = filter.as_ref().map(|f| self.rewrite_filter(f));
-    let updates = self.encrypt_doc(updates);
+    let updates = self.encrypt_doc(updates)?;
     self.inner.update_many(collection, rewritten, updates).await
   }
 
@@ -342,11 +395,17 @@ impl<P: Storage> Storage for EncryptedStorage<P> {
 
   async fn aggregate(&self, collection: &str, pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
     let docs = self.inner.aggregate(collection, pipeline).await?;
-    Ok(docs.into_iter().map(|d| self.decrypt_doc(d)).collect())
+    docs
+      .into_iter()
+      .map(|d| self.decrypt_doc(d))
+      .collect::<OrmResult<Vec<_>>>()
   }
 
   async fn insert_many(&self, collection: &str, docs: Vec<Value>) -> OrmResult<usize> {
-    let docs: Vec<Value> = docs.into_iter().map(|d| self.encrypt_doc(d)).collect();
+    let docs: Vec<Value> = docs
+      .into_iter()
+      .map(|d| self.encrypt_doc(d))
+      .collect::<OrmResult<Vec<_>>>()?;
     self.inner.insert_many(collection, docs).await
   }
 }

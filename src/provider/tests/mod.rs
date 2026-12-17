@@ -114,6 +114,56 @@ mod json {
       .expect("stored record");
     assert_eq!(found.name, "bridge");
   }
+
+  #[tokio::test]
+  async fn backend_bridge_exposes_transactions_and_administration() {
+    use crate::provider::{AdminCommands, TransactionControl};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let backend = crate::providers::backend::connect_backend(
+      crate::providers::BackendKind::Json,
+      dir.path().to_str().expect("temp path"),
+    )
+    .await
+    .expect("json backend");
+
+    // Administration is reachable through the bridge...
+    AdminCommands::create_collection(&backend, "bridge_records", None)
+      .await
+      .expect("create collection");
+    AdminCommands::rename_collection(&backend, "bridge_records", "renamed_records")
+      .await
+      .expect("rename collection");
+
+    // ...and so is a transaction that can actually roll back.
+    let tx = TransactionControl::begin_transaction(&backend)
+      .await
+      .expect("begin transaction");
+    assert!(TransactionControl::is_transaction_active(&backend)
+      .await
+      .expect("transaction state"));
+    Storage::insert(
+      &backend,
+      "renamed_records",
+      serde_json::json!({"id": "1", "name": "tx"}),
+    )
+    .await
+    .expect("insert in transaction");
+    TransactionControl::rollback_transaction(&backend, tx)
+      .await
+      .expect("rollback");
+    assert!(
+      Storage::find_all(&backend, "renamed_records")
+        .await
+        .expect("read")
+        .is_empty(),
+      "rollback through the bridge discards the insert"
+    );
+
+    AdminCommands::drop_collection(&backend, "renamed_records")
+      .await
+      .expect("drop collection");
+  }
 }
 
 #[cfg(feature = "sql-sqlite")]

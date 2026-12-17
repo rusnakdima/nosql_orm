@@ -13,7 +13,6 @@ use crate::utils::{compare_values, generate_id, get_document_id_string};
 impl Storage for JsonProvider {
   async fn insert(&self, collection: &str, mut doc: Value) -> OrmResult<Value> {
     self.ensure_loaded(collection).await?;
-    self.evict_if_needed(collection).await;
 
     if doc
       .get("id")
@@ -37,7 +36,6 @@ impl Storage for JsonProvider {
     records.push(doc.clone());
     drop(w);
 
-    self.track_access(collection, &id).await;
     self.flush(collection).await?;
     Ok(doc)
   }
@@ -45,15 +43,11 @@ impl Storage for JsonProvider {
   async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>> {
     self.ensure_loaded(collection).await?;
     let r = self.cache.read().await;
-    let result = r
-      .get(collection)
-      .and_then(|recs| recs.iter().find(|d| Self::id_of(d) == Some(id)))
-      .cloned();
-    drop(r);
-    if result.is_some() {
-      self.track_access(collection, id).await;
-    }
-    Ok(result)
+    Ok(
+      r.get(collection)
+        .and_then(|recs| recs.iter().find(|d| Self::id_of(d) == Some(id)))
+        .cloned(),
+    )
   }
 
   async fn find_many(
@@ -190,7 +184,7 @@ impl Storage for JsonProvider {
         .find(|rec| Self::id_of(rec) == Some(id))
         .cloned()
         .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
-      Self::apply_patch(base, patch)
+      crate::utils::apply_patch(base, patch)
     };
     if let Value::Object(ref mut obj) = updated {
       obj.insert("id".to_string(), json!(id));
@@ -255,9 +249,10 @@ impl Storage for JsonProvider {
   ) -> OrmResult<usize> {
     self.ensure_loaded(collection).await?;
     let mut w = self.cache.write().await;
-    let records = w
-      .get_mut(collection)
-      .ok_or_else(|| OrmError::NotFound(format!("collection={}", collection)))?;
+    // An absent collection has nothing to update: 0, not NotFound.
+    let Some(records) = w.get_mut(collection) else {
+      return Ok(0);
+    };
 
     let mut count = 0;
     for record in records.iter_mut() {
@@ -299,10 +294,7 @@ impl Storage for JsonProvider {
 
   async fn create_index(&self, collection: &str, index: &NosqlIndex) -> OrmResult<()> {
     validate_collection_name(collection)?;
-    let name = index
-      .get_name()
-      .map(str::to_string)
-      .unwrap_or_else(|| format!("idx_{}_{}", collection, index.get_fields().len()));
+    let name = index.resolved_name(collection);
     let info = IndexInfo {
       name: name.clone(),
       collection: collection.to_string(),
@@ -366,7 +358,7 @@ impl Storage for JsonProvider {
   async fn aggregate(&self, collection: &str, pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
     use crate::aggregation::AggregationPipeline;
     let all_docs = self.find_all(collection).await?;
-    let pipeline = AggregationPipeline::from(pipeline);
+    let pipeline = AggregationPipeline::try_from(pipeline)?;
     pipeline.execute_docs(all_docs).await
   }
 }

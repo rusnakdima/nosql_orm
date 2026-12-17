@@ -439,10 +439,56 @@ async fn test_soft_delete_repository_count_only_active() {
     .await
     .unwrap();
 
-  // `count` without a filter counts every row; the query builder scopes it to
-  // the rows that are not soft-deleted.
-  assert_eq!(repo.count().await.unwrap(), 2);
+  // The default reads exclude soft-deleted rows, exactly like the query
+  // builder; `find_all_including_deleted` is the explicit door to them.
+  assert_eq!(repo.count().await.unwrap(), 1);
   assert_eq!(repo.query().count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn test_soft_delete_repository_reads_exclude_deleted() {
+  let (repo, _temp_dir) = create_soft_delete_repo().await;
+
+  let active = repo
+    .insert(SoftDeletedUser {
+      id: None,
+      name: "Active".to_string(),
+      deleted_at: None,
+    })
+    .await
+    .unwrap();
+  let deleted = repo
+    .insert(SoftDeletedUser {
+      id: None,
+      name: "Deleted".to_string(),
+      deleted_at: Some(Utc::now()),
+    })
+    .await
+    .unwrap();
+
+  assert_eq!(repo.find_all().await.unwrap().len(), 1);
+  assert_eq!(repo.count().await.unwrap(), 1);
+  assert!(repo
+    .exists(active.id.clone().unwrap().as_str())
+    .await
+    .unwrap());
+  assert!(!repo
+    .exists(deleted.id.clone().unwrap().as_str())
+    .await
+    .unwrap());
+  assert_eq!(repo.find_all_including_deleted().await.unwrap().len(), 2);
+
+  // A soft delete moves the row out of every default read.
+  repo
+    .soft_delete(active.id.clone().unwrap().as_str())
+    .await
+    .unwrap();
+  assert_eq!(repo.find_all().await.unwrap().len(), 0);
+  assert_eq!(repo.count().await.unwrap(), 0);
+  assert!(!repo
+    .exists(active.id.clone().unwrap().as_str())
+    .await
+    .unwrap());
 }
 
 #[tokio::test]

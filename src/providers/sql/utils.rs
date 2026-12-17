@@ -4,7 +4,8 @@ pub fn base64_encode(data: &[u8]) -> String {
   general_purpose::STANDARD.encode(data)
 }
 
-// because SQL statement classification is only consumed by the postgres adapter
+// Statement classification is consumed by the Postgres adapter only, so
+// other builds compile it out.
 #[cfg_attr(not(feature = "sql-postgres"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatementKind {
@@ -12,7 +13,8 @@ pub(crate) enum StatementKind {
   Write,
 }
 
-// because SQL statement classification is only consumed by the postgres adapter
+// Statement classification is consumed by the Postgres adapter only, so
+// other builds compile it out.
 #[cfg_attr(not(feature = "sql-postgres"), allow(dead_code))]
 pub(crate) fn statement_kind(sql: &str) -> StatementKind {
   let keyword = first_keyword(sql);
@@ -65,8 +67,8 @@ fn contains_keyword(sql: &str, keyword: &str) -> bool {
     .any(|word| word.eq_ignore_ascii_case(keyword))
 }
 
-// because the SQL Server and ClickHouse providers are the only crates that
-// translate type names, and neither is part of the default build
+// Only the SQL Server and ClickHouse providers translate type names, so
+// other builds compile it out.
 #[cfg_attr(
   not(any(feature = "sql-clickhouse", feature = "sql-mssql")),
   allow(dead_code)
@@ -99,8 +101,8 @@ pub(crate) fn replace_word(text: &str, from: &str, to: &str) -> String {
   out
 }
 
-// because only the embedded/HTTP providers added for DuckDB, ClickHouse and
-// SQL Server read counts out of JSON documents, not the default build
+// Only the DuckDB, ClickHouse and SQL Server providers read counts out of
+// JSON documents, so other builds compile it out.
 #[cfg_attr(
   not(any(
     feature = "sql-duckdb",
@@ -117,19 +119,18 @@ pub(crate) fn value_as_u64(value: &serde_json::Value) -> Option<u64> {
 }
 
 // The placeholder shapes of the two dialects whose bind syntax no builder
-// in this crate emits.
-// because the portable rewrite only has callers in the SQL Server and Oracle
-// providers, which are not part of the default build
+// in this crate emits; only the SQL Server and Oracle providers use the
+// portable rewrite, so other builds compile it out.
 #[cfg_attr(
   not(any(feature = "sql-mssql", feature = "sql-oracle")),
   allow(dead_code)
 )]
 #[derive(Clone, Copy)]
 pub(crate) enum PlaceholderStyle {
-  // because the T-SQL shape only has callers when sql-mssql is enabled
+  // Used only when sql-mssql is enabled.
   #[cfg_attr(not(feature = "sql-mssql"), allow(dead_code))]
   Tsql,
-  // because the Oracle shape only has callers when sql-oracle is enabled
+  // Used only when sql-oracle is enabled.
   #[cfg_attr(not(feature = "sql-oracle"), allow(dead_code))]
   Oracle,
 }
@@ -143,8 +144,8 @@ impl PlaceholderStyle {
   }
 }
 
-// because the portable rewrite only has callers in the SQL Server and Oracle
-// providers, which are not part of the default build
+// Only the SQL Server and Oracle providers call this, so other builds
+// compile it out.
 #[cfg_attr(
   not(any(feature = "sql-mssql", feature = "sql-oracle")),
   allow(dead_code)

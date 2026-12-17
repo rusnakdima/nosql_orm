@@ -127,7 +127,8 @@ impl PreparedStatementCache {
   }
 }
 
-// because batch prepared-statement cache reserved until batched execution lands
+// Public compatibility type: batched execution is not wired into a provider
+// yet, so its private fields have no internal readers.
 #[allow(dead_code)]
 pub struct BatchPreparedStatements {
   cache: PreparedStatementCache,

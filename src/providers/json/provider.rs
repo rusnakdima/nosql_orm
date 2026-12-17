@@ -1,6 +1,6 @@
-use super::config::{validate_collection_name, JsonCacheConfig, JsonProviderConfig};
+use super::config::{validate_collection_name, JsonProviderConfig};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -13,12 +13,17 @@ use crate::structure::{
 
 pub(super) type Store = Arc<RwLock<HashMap<String, Vec<Value>>>>;
 
+// The JSON provider keeps each collection in memory as its authoritative
+// state and flushes the whole collection to one file. One process owns a
+// folder: the provider does not detect writes made by another process to the
+// same files, so two processes sharing a data directory must not both write
+// (last whole-file flush wins). Within a process, flushes of one collection
+// are serialised and each flush is a temp-file write plus rename, so a crash
+// never leaves a torn collection file.
 #[derive(Clone)]
 pub struct JsonProvider {
   pub(super) base_dir: PathBuf,
   pub(super) cache: Store,
-  cache_config: JsonCacheConfig,
-  pub(super) access_order: Arc<RwLock<HashMap<String, VecDeque<String>>>>,
   // Declared indexes, persisted to `_indexes.json` beside the collections.
   // The JSON provider scans collection arrays rather than maintaining index
   // structures, so an index is bookkeeping: it must survive create/drop and
@@ -26,6 +31,9 @@ pub struct JsonProvider {
   pub(super) indexes: Arc<RwLock<HashMap<String, Vec<IndexInfo>>>>,
   // Transaction state: (transaction_id, backup_dir). None when no transaction active.
   pub(super) transaction_state: Arc<Mutex<Option<(TransactionId, PathBuf)>>>,
+  // One write lock per collection: a flush holds it from snapshot to rename,
+  // so two flushes of the same collection can never interleave.
+  flush_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
   // Optional 3NF contract. Never set by default; see config builder.
   structure_manifest: Arc<RwLock<Option<StructureManifest>>>,
 }
@@ -38,51 +46,72 @@ impl JsonProvider {
   pub async fn with_config(config: JsonProviderConfig) -> OrmResult<Self> {
     tokio::fs::create_dir_all(&config.base_dir).await?;
 
-    let indexes_path = config.base_dir.join("_indexes.json");
-    let indexes = if indexes_path.exists() {
-      let content = tokio::fs::read_to_string(&indexes_path).await?;
-      serde_json::from_str::<HashMap<String, Vec<IndexInfo>>>(&content).unwrap_or_default()
+    // The index file lives beside the collections; a folder written by an
+    // older version keeps its index file in the base directory, which is
+    // still read when the new location is absent.
+    let indexes_path = {
+      let data_dir = config.base_dir.join("data");
+      if data_dir.is_dir() {
+        data_dir.join("_indexes.json")
+      } else {
+        config.base_dir.join("_indexes.json")
+      }
+    };
+    let legacy_indexes_path = config.base_dir.join("_indexes.json");
+    let read_path = if indexes_path.exists() {
+      Some(indexes_path)
+    } else if legacy_indexes_path.exists() {
+      Some(legacy_indexes_path)
     } else {
-      HashMap::new()
+      None
+    };
+    let indexes = match read_path {
+      Some(path) => {
+        let content = tokio::fs::read_to_string(&path).await?;
+        match serde_json::from_str::<HashMap<String, Vec<IndexInfo>>>(&content) {
+          Ok(indexes) => indexes,
+          Err(error) => {
+            // Never silently discard: keep the unreadable file under a name
+            // the provider does not overwrite, and start from empty.
+            let corrupt = path.with_extension("json.corrupt");
+            let _ = tokio::fs::rename(&path, &corrupt).await;
+            tracing::warn!(
+              "corrupt index file {} ({error}); moved to {}",
+              path.display(),
+              corrupt.display()
+            );
+            HashMap::new()
+          }
+        }
+      }
+      None => HashMap::new(),
     };
 
     Ok(Self {
       base_dir: config.base_dir,
       cache: Arc::new(RwLock::new(HashMap::new())),
-      cache_config: config.cache_config,
-      access_order: Arc::new(RwLock::new(HashMap::new())),
       indexes: Arc::new(RwLock::new(indexes)),
       transaction_state: Arc::new(Mutex::new(None)),
+      flush_locks: Arc::new(Mutex::new(HashMap::new())),
       structure_manifest: Arc::new(RwLock::new(config.structure_manifest)),
     })
   }
 
-  fn indexes_path(&self) -> PathBuf {
-    self.base_dir.join("_indexes.json")
+  // Beside the collections they describe (the base directory when there is
+  // no data/ subdirectory).
+  pub(super) fn indexes_path(&self) -> PathBuf {
+    self.collections_dir().join("_indexes.json")
   }
 
   pub(super) async fn persist_indexes(&self) -> OrmResult<()> {
     let indexes = self.indexes.read().await;
     let content = serde_json::to_string_pretty(&*indexes)?;
-    tokio::fs::write(self.indexes_path(), content).await?;
-    Ok(())
-  }
-
-  pub(super) async fn evict_if_needed(&self, collection: &str) {
-    let mut cache = self.cache.write().await;
-    let mut access = self.access_order.write().await;
-
-    if let Some(records) = cache.get(collection) {
-      if records.len() >= self.cache_config.max_entries_per_collection {
-        if let Some(ids) = access.get_mut(collection) {
-          if let Some(oldest_id) = ids.pop_front() {
-            if let Some(r) = cache.get_mut(collection) {
-              r.retain(|doc| Self::id_of(doc) != Some(&oldest_id))
-            }
-          }
-        }
-      }
+    let path = self.indexes_path();
+    if let Some(parent) = path.parent() {
+      tokio::fs::create_dir_all(parent).await?;
     }
+    tokio::fs::write(path, content).await?;
+    Ok(())
   }
 
   pub(super) fn collections_dir(&self) -> PathBuf {
@@ -119,66 +148,53 @@ impl JsonProvider {
     };
 
     let mut w = self.cache.write().await;
-    let mut access = self.access_order.write().await;
     w.entry(collection.to_string()).or_insert(records);
-    access
-      .entry(collection.to_string())
-      .or_insert(VecDeque::new());
     Ok(())
   }
 
-  pub(super) async fn track_access(&self, collection: &str, id: &str) {
-    let mut access = self.access_order.write().await;
-    if let Some(ids) = access.get_mut(collection) {
-      if let Some(pos) = ids.iter().position(|i| i == id) {
-        ids.remove(pos);
-      }
-      ids.push_back(id.to_string());
-    }
-  }
-
+  // Write one collection to disk atomically and one flush at a time.
+  //
+  // The cache is the source of truth, so a flush snapshots it under the read
+  // lock, writes to a sibling temp file and renames it over the collection
+  // file: a crash leaves either the old file or the new one, never a torn
+  // collection. The per-collection lock spans snapshot and rename so two
+  // flushes of the same collection cannot interleave.
   pub(crate) async fn flush(&self, collection: &str) -> OrmResult<()> {
+    let lock = {
+      let mut locks = self.flush_locks.lock().await;
+      locks.entry(collection.to_string()).or_default().clone()
+    };
+    let _guard = lock.lock().await;
+
     let r = self.cache.read().await;
-    if let Some(records) = r.get(collection) {
-      let path = self.validated_collection_path(collection).await?;
-      let json_str = serde_json::to_string_pretty(records)?;
-      tokio::fs::write(&path, json_str).await?;
+    let Some(records) = r.get(collection) else {
+      return Ok(());
+    };
+    let path = self.validated_collection_path(collection).await?;
+    let json_str = serde_json::to_string_pretty(records)?;
+
+    if let Some(parent) = path.parent() {
+      tokio::fs::create_dir_all(parent).await?;
     }
-    Ok(())
+    let tmp_path = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+    let written = async {
+      tokio::fs::write(&tmp_path, json_str).await?;
+      tokio::fs::rename(&tmp_path, &path).await
+    }
+    .await;
+    if written.is_err() {
+      let _ = tokio::fs::remove_file(&tmp_path).await;
+    }
+    written.map_err(Into::into)
   }
 
   pub(super) fn id_of(doc: &Value) -> Option<&str> {
     crate::utils::get_document_id(doc)
   }
 
-  // Pure patch application, shared by the read-then-validate patch path.
-  pub(super) fn apply_patch(mut base: Value, patch: Value) -> Value {
-    if let (Value::Object(ref mut target), Value::Object(updates)) = (&mut base, patch) {
-      if let Some(inc_ops) = updates.get("$inc").and_then(|v| v.as_object()) {
-        for (field, delta) in inc_ops {
-          if let (Some(current), Some(delta_num)) = (target.get(field), delta.as_i64()) {
-            if let Some(new_val) = current.as_i64().map(|c| c + delta_num) {
-              target.insert(field.clone(), serde_json::json!(new_val));
-            } else if let Some(new_val) = current.as_f64().map(|c| c + delta_num as f64) {
-              target.insert(field.clone(), serde_json::json!(new_val));
-            }
-          }
-        }
-      }
-      for (key, value) in updates {
-        if key != "$inc" {
-          target.insert(key, value);
-        }
-      }
-    }
-    base
-  }
-
   pub async fn clear_cache(&self) -> OrmResult<()> {
     let mut cache = self.cache.write().await;
-    let mut access = self.access_order.write().await;
     cache.clear();
-    access.clear();
     Ok(())
   }
 

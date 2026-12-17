@@ -422,4 +422,42 @@ mod mysql_integration_tests {
 
     Ok(())
   }
+
+  #[ignore = "needs a running MySQL — set MYSQL_CONNECTION"]
+  #[tokio::test]
+  async fn test_execute_raw_joins_the_active_transaction() -> OrmResult<()> {
+    let provider = match MySqlProvider::connect(&get_connection_string()).await {
+      Ok(p) => p,
+      Err(_) => return Ok(()),
+    };
+    provider
+      .execute_raw(
+        "CREATE TABLE IF NOT EXISTS raw_tx_probe (id VARCHAR(64) PRIMARY KEY, name VARCHAR(64))",
+        vec![],
+      )
+      .await?;
+
+    let tx = provider.begin_transaction().await?;
+    provider
+      .execute_raw(
+        "INSERT INTO raw_tx_probe (id, name) VALUES (?, ?)",
+        vec![serde_json::json!("1"), serde_json::json!("inside")],
+      )
+      .await?;
+    provider.rollback_transaction(tx).await?;
+
+    let result = provider
+      .execute_raw("SELECT COUNT(*) FROM raw_tx_probe", vec![])
+      .await?;
+    assert_eq!(
+      result.rows[0][0],
+      serde_json::json!(0),
+      "raw SQL inside a transaction must roll back with it"
+    );
+
+    provider
+      .execute_raw("DROP TABLE raw_tx_probe", vec![])
+      .await?;
+    Ok(())
+  }
 }

@@ -10,7 +10,7 @@ pub use crate::admin_types::{
   PoolStats, RawResult, TransactionId,
 };
 pub use administration::{AdminCommands, SchemaIntrospection};
-pub use backend::StorageBackend;
+pub use backend::{AdminBackend, StorageBackend, TransactionBackend};
 pub use capabilities::{Capability, ProviderCapabilities};
 pub use config::ProviderConfig;
 pub use storage::Storage;

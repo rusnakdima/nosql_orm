@@ -262,8 +262,13 @@ fn the_query_builder_produces_a_filter_the_sql_builder_renders() {
 
 #[test]
 fn a_filter_matches_a_document() {
-  let like = Filter::Like("name".to_string(), "%test".to_string());
+  let like = Filter::Like("name".to_string(), "%test%".to_string());
   assert!(like.matches(&serde_json::json!({ "name": "my test value" })));
+
+  // LIKE is anchored: without a trailing %, the pattern must match the end.
+  let ends = Filter::Like("name".to_string(), "%test".to_string());
+  assert!(!ends.matches(&serde_json::json!({ "name": "my test value" })));
+  assert!(ends.matches(&serde_json::json!({ "name": "my test" })));
 
   let between = Filter::Between(
     "age".to_string(),

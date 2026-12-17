@@ -64,7 +64,7 @@ before a statement runs. Savepoint support requires an active transaction.
 
 | Provider | Answer | Mechanism |
 |---|---|---|
-| `JsonProvider` | File backup | One active transaction; the backup covers `.json` files directly in the base directory, not nested `data/` files. |
+| `JsonProvider` | File backup | One active transaction; `begin_transaction` snapshots every `.json` collection file in the directory collections are written to (including a nested `data/`) plus `_indexes.json`, and rollback restores that snapshot and removes collections created since. Whole-file copies, so cost grows with the data set; meant for short, rarely used units of work. |
 | `JsonTreeProvider` | `NotSupported` | Writes persist per call. |
 | SQLite | ✅ transactions + savepoints | one connection held for the tx (`Capability::Transactions`) |
 | PostgreSQL | ✅ transactions + savepoints | dedicated pooled connection, `BEGIN`/`COMMIT`/`ROLLBACK` |
@@ -73,11 +73,12 @@ before a statement runs. Savepoint support requires an active transaction.
 | Redis | ⛔ `NotSupported` | write-buffer `RedisTxStorage` is the alternative |
 
 For other drivers see the [capability matrix](../03-provider.md).
-`MongoTxStorage` and `RedisTxStorage` are separate write buffers, not
-server transactions. They queue individual inserts, updates and deletes.
-Reads, patches and bulk methods go directly to the inner store. Rollback
-discards pending operations; a failed commit may already have applied
-earlier operations in the queue.
+`MongoTxStorage` and `RedisTxStorage` are aliases of one write buffer
+(`WriteBufferStorage`), not server transactions. It implements
+`TransactionControl` with a `TransactionId` and queues inserts, updates,
+patches, deletes and the bulk methods; reads go to the inner store and do
+not see pending writes. Rollback discards pending operations; a failed
+commit may already have applied earlier operations in the queue.
 
 Tested by `tests/test_new_features.rs::test_json_transactions_commit` /
 `_rollback`, the rollback suites in `tests/test_provider_conformance.rs`,

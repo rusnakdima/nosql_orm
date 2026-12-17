@@ -93,13 +93,19 @@ pub trait SqlProviderHelpers {
   }
 
   // `UPDATE … WHERE id = …` without `RETURNING`; the caller reads the row
-  // back the same way on every backend.
-  fn build_update_by_id_plain_sql(&self, collection: &str, set_clauses: &[String]) -> String {
+  // back the same way on every backend. `id_param_index` is the position of
+  // the id parameter after the SET parameters.
+  fn build_update_by_id_plain_sql(
+    &self,
+    collection: &str,
+    set_clauses: &[String],
+    id_param_index: usize,
+  ) -> String {
     format!(
       "UPDATE {} SET {} WHERE id = {}",
       self.quote_identifier(collection),
       set_clauses.join(", "),
-      self.placeholder(0)
+      self.placeholder(id_param_index)
     )
   }
 
@@ -151,7 +157,7 @@ pub trait SqlProviderHelpers {
 
   fn build_create_index_sql(&self, collection: &str, index: &NosqlIndex) -> String {
     let mut index_def = crate::sql::types::SqlIndexDef::new(
-      index.get_name().unwrap_or("idx_default"),
+      index.resolved_name(collection),
       collection,
       index.get_fields().iter().map(|(f, _)| f.clone()).collect(),
     );

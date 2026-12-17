@@ -69,3 +69,111 @@ async fn indexes_are_per_collection() {
     "an index on one collection is not reported on another"
   );
 }
+
+#[tokio::test]
+async fn dropping_a_collection_drops_its_indexes() {
+  use nosql_orm::provider::AdminCommands;
+
+  let temp = TempDir::new().unwrap();
+  let provider = JsonProvider::new(temp.path()).await.unwrap();
+  provider.create_collection("items", None).await.unwrap();
+  provider
+    .create_index("items", &NosqlIndex::single("email", 1).name("idx_email"))
+    .await
+    .unwrap();
+  assert_eq!(provider.list_indexes("items").await.unwrap().len(), 1);
+
+  provider.drop_collection("items").await.unwrap();
+  assert!(provider.list_indexes("items").await.unwrap().is_empty());
+  // The removal is persisted, not just in memory.
+  let reopened = JsonProvider::new(temp.path()).await.unwrap();
+  assert!(reopened.list_indexes("items").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn renaming_a_collection_moves_its_indexes() {
+  use nosql_orm::provider::AdminCommands;
+
+  let temp = TempDir::new().unwrap();
+  let provider = JsonProvider::new(temp.path()).await.unwrap();
+  provider.create_collection("items", None).await.unwrap();
+  provider
+    .create_index("items", &NosqlIndex::single("email", 1).name("idx_email"))
+    .await
+    .unwrap();
+
+  provider
+    .rename_collection("items", "renamed")
+    .await
+    .unwrap();
+  assert!(provider.list_indexes("items").await.unwrap().is_empty());
+  let moved = provider.list_indexes("renamed").await.unwrap();
+  assert_eq!(moved.len(), 1);
+  assert_eq!(moved[0].collection, "renamed");
+}
+
+#[tokio::test]
+async fn indexes_live_beside_the_collections() {
+  let temp = TempDir::new().unwrap();
+  // The normal app shape: collections under data/.
+  tokio::fs::create_dir(temp.path().join("data"))
+    .await
+    .unwrap();
+  let provider = JsonProvider::new(temp.path()).await.unwrap();
+  provider
+    .create_index("items", &NosqlIndex::single("email", 1).name("idx_email"))
+    .await
+    .unwrap();
+
+  assert!(
+    temp.path().join("data/_indexes.json").exists(),
+    "the index file sits beside the collections it describes"
+  );
+  assert!(!temp.path().join("_indexes.json").exists());
+}
+
+#[tokio::test]
+async fn a_legacy_index_file_in_the_base_directory_is_still_read() {
+  use nosql_orm::admin_types::IndexInfo;
+
+  let temp = TempDir::new().unwrap();
+  tokio::fs::create_dir(temp.path().join("data"))
+    .await
+    .unwrap();
+  let mut indexes = std::collections::HashMap::new();
+  indexes.insert(
+    "items".to_string(),
+    vec![IndexInfo {
+      name: "idx_legacy".to_string(),
+      collection: "items".to_string(),
+      fields: vec!["email".to_string()],
+      index_type: "SingleField".to_string(),
+      unique: false,
+      sparse: false,
+    }],
+  );
+  tokio::fs::write(
+    temp.path().join("_indexes.json"),
+    serde_json::to_string(&indexes).unwrap(),
+  )
+  .await
+  .unwrap();
+
+  let provider = JsonProvider::new(temp.path()).await.unwrap();
+  let listed = provider.list_indexes("items").await.unwrap();
+  assert_eq!(listed.len(), 1);
+  assert_eq!(listed[0].name, "idx_legacy");
+}
+
+#[tokio::test]
+async fn a_corrupt_index_file_is_preserved_not_discarded() {
+  let temp = TempDir::new().unwrap();
+  tokio::fs::write(temp.path().join("_indexes.json"), "not json")
+    .await
+    .unwrap();
+
+  let provider = JsonProvider::new(temp.path()).await.unwrap();
+  assert!(provider.list_indexes("items").await.unwrap().is_empty());
+  // The unreadable file is moved aside for recovery, not overwritten.
+  assert!(temp.path().join("_indexes.json.corrupt").exists());
+}

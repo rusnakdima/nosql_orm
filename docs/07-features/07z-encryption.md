@@ -33,10 +33,15 @@ store.find_by_id("people", id).await?;   // decrypted on read
   (`new`, `from_base64`).
 - Only `Value::String` fields listed in `fields` are encrypted; values are
   prefixed `enc:` so already-encrypted or non-listed fields pass through.
-- Decryption is a best-effort `strip_prefix("enc:")` + AES-GCM open — a
-  wrong key leaves the ciphertext rather than corrupting the value.
+- Every encryption uses a fresh random 96-bit AES-GCM nonce, stored with the
+  ciphertext as `enc:v2:<base64(nonce || ciphertext+tag)>`. Legacy values
+  (`enc:<base64(ciphertext+tag)>`, fixed zero nonce) still decrypt and are
+  rewritten in the new format on the next write.
+- Decryption authenticates: a wrong key or a tampered ciphertext returns an
+  `Encryption` error instead of handing back ciphertext or corrupted data.
 
-Tested by `tests/test_new_features.rs::test_encryption_roundtrip`.
+Tested by `tests/test_new_features.rs::test_encryption_roundtrip` and
+`tests/test_searchable_encryption.rs`.
 
 ### Env-var key provider
 

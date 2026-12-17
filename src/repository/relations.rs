@@ -36,10 +36,14 @@ where
 
 impl<E, P> RelationRepository<E, P>
 where
-  E: WithRelations + SoftDeletable,
+  E: WithRelations,
   P: Storage,
 {
-  pub async fn soft_delete_cascade(&self, id: impl AsRef<str>) -> OrmResult<bool> {
+  // Only this method needs soft-delete support; relation loading does not.
+  pub async fn soft_delete_cascade(&self, id: impl AsRef<str>) -> OrmResult<bool>
+  where
+    E: SoftDeletable,
+  {
     self.inner.soft_delete(id).await
   }
 

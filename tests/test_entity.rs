@@ -135,3 +135,58 @@ fn test_entity_roundtrip() {
   assert_eq!(restored.get_id(), entity.get_id());
   assert_eq!(restored.name, entity.name);
 }
+
+// The documented `#[sql_column]` grammar: (name, type, size?, modifier?).
+// The derive must emit real `SqlColumnType` variants with `u32` sizes.
+#[derive(Debug, Clone, Serialize, Deserialize, nosql_orm::Model)]
+#[table_name("sql_column_entities")]
+#[sql_column("nickname", "varchar", "255")]
+#[sql_column("rank", "bigint")]
+#[sql_column("level", "smallint")]
+#[sql_column("code", "char", "8")]
+#[sql_column("email", "varchar", "unique")]
+#[sql_column("pk", "integer", "primary")]
+struct SqlColumnEntity {
+  id: Option<String>,
+}
+
+#[test]
+fn test_derive_sql_columns_map_to_real_types() {
+  use nosql_orm::sql::SqlColumnType;
+
+  let columns = SqlColumnEntity::sql_columns();
+  let by_name = |name: &str| {
+    columns
+      .iter()
+      .find(|c| c.name == name)
+      .unwrap_or_else(|| panic!("missing column {name}"))
+  };
+
+  assert_eq!(by_name("nickname").column_type, SqlColumnType::VarChar(255));
+  assert_eq!(by_name("rank").column_type, SqlColumnType::BigInt);
+  assert_eq!(by_name("level").column_type, SqlColumnType::SmallInt);
+  assert_eq!(by_name("code").column_type, SqlColumnType::Char(8));
+  // No size given: the documented default, and the modifier still applies.
+  assert_eq!(by_name("email").column_type, SqlColumnType::VarChar(255));
+  assert!(by_name("email").unique);
+  assert!(by_name("pk").primary_key);
+}
+
+// `OrmEntity` generates the same trait impls as `Model`; the caller keeps
+// its own derives (a derive macro cannot add derives to the same struct).
+#[derive(Debug, Clone, Serialize, Deserialize, nosql_orm::OrmEntity)]
+#[table_name("orm_entity_records")]
+struct OrmEntityRecord {
+  id: Option<String>,
+  name: String,
+}
+
+#[test]
+fn orm_entity_derive_compiles_with_caller_derives() {
+  let record = OrmEntityRecord {
+    id: Some("1".to_string()),
+    name: "x".to_string(),
+  };
+  assert_eq!(record.get_id(), Some("1".to_string()));
+  assert_eq!(OrmEntityRecord::table_name(), "orm_entity_records");
+}

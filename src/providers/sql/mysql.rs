@@ -407,55 +407,72 @@ impl SchemaIntrospection for MySqlProvider {
   }
 }
 
+// Raw execution against one connection, shared by the pool and the active
+// transaction connection so raw SQL inside a transaction joins it.
+async fn execute_raw_on(
+  conn: &mut mysql_async::Conn,
+  query: &str,
+  params: &Vec<mysql_async::Value>,
+) -> OrmResult<RawResult> {
+  let mut result = if params.is_empty() {
+    map_err_query(conn.exec_iter(query, ()).await)?
+  } else {
+    map_err_query(conn.exec_iter(query, params).await)?
+  };
+
+  let columns: Vec<String> = result
+    .columns_ref()
+    .iter()
+    .map(|c| c.name_str().as_ref().to_string())
+    .collect();
+
+  if columns.is_empty() {
+    let affected_rows = result.affected_rows();
+    let last_insert_id = result.last_insert_id();
+    map_err_query(result.drop_result().await)?;
+    return Ok(RawResult {
+      columns: vec![],
+      rows: vec![],
+      affected_rows,
+      last_insert_id,
+    });
+  }
+
+  let rows: Vec<Row> = map_err_query(result.collect().await)?;
+
+  let rows_data: Vec<Vec<JsonValue>> = rows
+    .iter()
+    .map(|row: &Row| {
+      let json = row::row_to_json_mysql(row.clone());
+      columns
+        .iter()
+        .map(|name| json.get(name).cloned().unwrap_or(JsonValue::Null))
+        .collect()
+    })
+    .collect();
+
+  Ok(RawResult {
+    affected_rows: rows_data.len() as u64,
+    columns,
+    rows: rows_data,
+    last_insert_id: None,
+  })
+}
+
 #[async_trait]
 impl AdminCommands for MySqlProvider {
   async fn execute_raw(&self, query: &str, params: Vec<JsonValue>) -> OrmResult<RawResult> {
-    let mut conn = map_err_connection(self.pool.get_conn().await)?;
     let params_tuple = convert_params(params);
-
-    let mut result = if params_tuple.is_empty() {
-      map_err_query(conn.exec_iter(query, ()).await)?
-    } else {
-      map_err_query(conn.exec_iter(query, &params_tuple).await)?
-    };
-
-    let columns: Vec<String> = result
-      .columns_ref()
-      .iter()
-      .map(|c| c.name_str().as_ref().to_string())
-      .collect();
-
-    if columns.is_empty() {
-      let affected_rows = result.affected_rows();
-      let last_insert_id = result.last_insert_id();
-      map_err_query(result.drop_result().await)?;
-      return Ok(RawResult {
-        columns: vec![],
-        rows: vec![],
-        affected_rows,
-        last_insert_id,
-      });
+    // Inside a transaction the raw statement must run on the transaction's
+    // connection, or a rollback would silently keep its effects.
+    {
+      let mut tx_guard = self.tx_connection.lock().await;
+      if let Some(conn) = tx_guard.as_mut() {
+        return execute_raw_on(conn, query, &params_tuple).await;
+      }
     }
-
-    let rows: Vec<Row> = map_err_query(result.collect().await)?;
-
-    let rows_data: Vec<Vec<JsonValue>> = rows
-      .iter()
-      .map(|row: &Row| {
-        let json = row::row_to_json_mysql(row.clone());
-        columns
-          .iter()
-          .map(|name| json.get(name).cloned().unwrap_or(JsonValue::Null))
-          .collect()
-      })
-      .collect();
-
-    Ok(RawResult {
-      affected_rows: rows_data.len() as u64,
-      columns,
-      rows: rows_data,
-      last_insert_id: None,
-    })
+    let mut conn = map_err_connection(self.pool.get_conn().await)?;
+    execute_raw_on(&mut conn, query, &params_tuple).await
   }
 
   async fn create_collection(
@@ -498,9 +515,9 @@ impl AdminCommands for MySqlProvider {
   }
 }
 
-// MySQL operations each take a pool connection, so START TRANSACTION and
-// COMMIT land on different connections. The pooled provider reports
-// NotSupported instead of pretending otherwise.
+// A transaction pins one pooled connection for its lifetime, so START
+// TRANSACTION and COMMIT run on the same session. The state machine lives in
+// the shared adapter; this impl only runs the statements.
 #[async_trait]
 impl TransactionControl for MySqlProvider {
   async fn begin_transaction(&self) -> OrmResult<TransactionId> {

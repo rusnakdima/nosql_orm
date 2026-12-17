@@ -56,9 +56,9 @@ pub struct RelationRepository<E, P> where E: WithRelations, P: Storage {
 | Method | Notes |
 |---|---|
 | `delete(id)` | hard delete; consults relations / cascade |
-| `remove(id)` | alias-style removal |
+| `remove(&entity)` | removes the entity by its id |
 | `soft_delete(id)` | sets `deleted_at = now()` (E: SoftDeletable) |
-| `restore(id)` | clears `deleted_at` (E: SoftDeletable) |
+| `restore(id)` | clears `deleted_at`; cascades to soft-deleted children (E: WithRelations + SoftDeletable) |
 
 ## Find operations (`find.rs`)
 
@@ -66,10 +66,10 @@ pub struct RelationRepository<E, P> where E: WithRelations, P: Storage {
 |---|---|
 | `find_by_id(id) -> OrmResult<Option<E>>` | |
 | `get_by_id(id) -> OrmResult<E>` | errors with `NotFound` if absent |
-| `find_all() -> OrmResult<Vec<E>>` | for soft-deletable entities this includes deleted rows |
-| `find_all_including_deleted()` | explicit |
-| `count() -> OrmResult<u64>` | |
-| `exists(id) -> OrmResult<bool>` | |
+| `find_all() -> OrmResult<Vec<E>>` | for soft-deletable entities this excludes deleted rows (same as `query()`) |
+| `find_all_including_deleted()` | explicit door to deleted rows |
+| `count() -> OrmResult<u64>` | excludes soft-deleted rows |
+| `exists(id) -> OrmResult<bool>` | false for a soft-deleted row |
 | `find_for_frontend() -> OrmResult<Vec<E>>` (E: FrontendProjection) | applies projection excluding frontend-excluded fields |
 | `find_by_id_for_frontend(id)` | same, single |
 | `find_by_id_with_timeout(id)` | uses `query_timeout` (default 30s) |

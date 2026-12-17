@@ -110,8 +110,8 @@ impl<P: Storage> IndexManager<P> {
   }
 
   pub async fn ensure_index(&self, collection: &str, index: NosqlIndex) -> OrmResult<bool> {
-    let name = index.get_name().unwrap_or("unnamed");
-    if self.index_exists(collection, name).await? {
+    let name = index.resolved_name(collection);
+    if self.index_exists(collection, &name).await? {
       return Ok(false);
     }
     self.provider.create_index(collection, &index).await?;
@@ -130,7 +130,7 @@ impl<P: Storage> IndexManager<P> {
     }
     let mut created = Vec::new();
     for index in E::indexes() {
-      let name = index.get_name().unwrap_or("unnamed").to_string();
+      let name = index.resolved_name(collection);
       if !self.index_exists(collection, &name).await? {
         self.provider.create_index(collection, &index).await?;
         created.push(name);

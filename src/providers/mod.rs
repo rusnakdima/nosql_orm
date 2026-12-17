@@ -11,6 +11,7 @@ pub mod sync;
 pub mod variant;
 
 pub mod backend;
+pub mod new_providers;
 pub use backend::{connect_backend, connect_by_name, BackendKind, ConnectionParts};
 
 #[cfg(feature = "mongo")]
@@ -23,6 +24,7 @@ pub mod redis;
 pub mod redis_vector;
 
 #[cfg(any(
+  feature = "json",
   feature = "redis",
   feature = "etcd",
   feature = "influxdb",

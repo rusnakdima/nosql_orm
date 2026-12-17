@@ -1,21 +1,23 @@
 use std::path::{Path, PathBuf};
 
-use crate::error::{OrmError, OrmResult};
 use crate::structure::StructureManifest;
 
-// The JSON provider's own document cache. Named for the provider so it does
-// not collide with the query cache's QueryCacheConfig.
+// The JSON provider's own document cache settings. Named for the provider so
+// it does not collide with the query cache's QueryCacheConfig.
+//
+// The JSON provider keeps each collection fully in memory because that
+// collection is the authoritative state it flushes to disk; these limits are
+// therefore retained for API compatibility only and never evict documents.
+// (Eviction on the authoritative store deleted persisted rows.)
 #[derive(Clone)]
 pub struct JsonCacheConfig {
   pub max_entries_per_collection: usize,
-  pub ttl_seconds: Option<u64>,
 }
 
 impl Default for JsonCacheConfig {
   fn default() -> Self {
     Self {
       max_entries_per_collection: 10000,
-      ttl_seconds: Some(3600),
     }
   }
 }
@@ -57,26 +59,4 @@ impl JsonProviderConfig {
   }
 }
 
-pub(super) fn validate_collection_name(name: &str) -> OrmResult<()> {
-  if name.is_empty() {
-    return Err(OrmError::InvalidInput(
-      "Collection name cannot be empty".to_string(),
-    ));
-  }
-  if name.len() > 255 {
-    return Err(OrmError::InvalidInput(
-      "Collection name exceeds maximum length of 255".to_string(),
-    ));
-  }
-  if name.contains("..") || name.contains('/') || name.contains('\\') {
-    return Err(OrmError::InvalidInput(
-      "Collection name contains invalid characters (path traversal)".to_string(),
-    ));
-  }
-  if name.starts_with('.') {
-    return Err(OrmError::InvalidInput(
-      "Collection name cannot start with a dot".to_string(),
-    ));
-  }
-  Ok(())
-}
+pub(super) use crate::providers::kv_common::validate_collection_name;

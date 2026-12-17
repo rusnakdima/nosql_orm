@@ -33,25 +33,30 @@ impl SqlColumnDef {
 
 ```rust
 pub enum SqlColumnType {
-    Serial,
-    BigSerial,
-    Boolean,
     Integer,
-    BigInteger,
-    SmallInteger,
+    BigInt,
+    SmallInt,
     Float,
     Double,
-    Char(usize),
-    VarChar(usize),
+    Decimal(u8, u8),
+    Boolean,
+    Char(u32),
+    VarChar(u32),
     Text,
+    MediumText,
+    LongText,
     Date,
-    Time,
     DateTime,
     Timestamp,
+    TimestampTz,
+    Time,
+    Binary,
+    Blob,
     Json,
     JsonB,
     Uuid,
-    Array(Box<SqlColumnType>),
+    Serial,
+    BigSerial,
 }
 ```
 
@@ -68,17 +73,45 @@ pub enum SqlDialect {
 ## SqlQueryBuilder
 
 ```rust
-pub struct SqlQueryBuilder { ... }
+pub struct SqlQueryBuilder { /* dialect */ }
 
 impl SqlQueryBuilder {
-    pub fn new(dialect: SqlDialect) -> Self;
-    pub fn select(&mut self, columns: &[&str]) -> Self;
-    pub fn from(&mut self, table: &str) -> Self;
-    pub fn where_eq(&mut self, field: &str, value: &str) -> Self;
-    pub fn insert(&mut self, table: &str, columns: &[&str]) -> Self;
-    pub fn update(&mut self, table: &str, columns: &[&str]) -> Self;
-    pub fn delete(&mut self, table: &str) -> Self;
-    pub fn build(&self) -> String;
+  pub fn new(dialect: SqlDialect) -> Self;
+  pub fn dialect(&self) -> SqlDialect;
+
+  // Values as SQL text: display/explain paths only, never for execution.
+  pub fn value_to_sql(&self, value: &Value) -> String;
+  pub fn escape_string_literal(&self, value: &str) -> String;
+
+  // Writes: `col = $1` clauses plus the values to bind.
+  pub fn build_set_clause(
+    &self,
+    doc: &Value,
+    exclude_fields: &[&str],
+  ) -> OrmResult<(Vec<String>, Vec<Value>)>;
+
+  // Filters: literal text (display) and the bound form providers execute.
+  pub fn filter_to_sql(&self, filter: &Filter) -> OrmResult<String>;
+  pub fn filter_to_sql_params(&self, filter: &Filter) -> OrmResult<(String, Vec<Value>)>;
+  pub fn filter_to_sql_params_after(
+    &self,
+    filter: &Filter,
+    params: Vec<Value>,
+  ) -> OrmResult<(String, Vec<Value>)>;
+
+  // Statements.
+  pub fn build_insert(&self, table: &str, columns: &[&str], values_count: usize) -> String;
+  pub fn build_select(
+    &self,
+    table: &str,
+    filter: Option<&Filter>,
+    projection: Option<&Projection>,
+    order_by: Option<&[OrderBy]>,
+    limit: Option<u32>,
+    offset: Option<u64>,
+    all_columns: Option<&[String]>,
+  ) -> OrmResult<String>;
+  pub fn build_create_index(&self, index: &SqlIndexDef) -> String;
 }
 ```
 
@@ -87,11 +120,13 @@ impl SqlQueryBuilder {
 ## Example
 
 ```rust
-let query = SqlQueryBuilder::new(SqlDialect::PostgreSQL)
-    .select(&["id", "name", "email"])
-    .from("users")
-    .where_eq("status", "'active'")
-    .build();
+use serde_json::json;
 
-// SELECT id, name, email FROM users WHERE status = 'active'
+let builder = SqlQueryBuilder::new(SqlDialect::PostgreSQL);
+let filter = Filter::Eq("status".to_string(), json!("active"));
+let (where_clause, params) = builder.filter_to_sql_params(&filter)?;
+let sql = format!("SELECT * FROM \"users\" WHERE {}", where_clause);
+
+// sql:    SELECT * FROM "users" WHERE "status" = $1
+// params: [ "active" ]
 ```

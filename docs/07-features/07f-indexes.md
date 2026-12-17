@@ -20,16 +20,17 @@ pub struct NosqlIndex {
 }
 
 pub enum NosqlIndexType {
-    Single,
+    SingleField,
     Compound,
-    Unique,
-    TTL,
     Text,
-    Geospatial2d,
     Geospatial2dsphere,
+    Geospatial2d,
     Hashed,
+    Ttl,
 }
 ```
+
+`unique` is a flag on `NosqlIndex` (`unique(true)`), not an index type.
 
 ### Creating Indexes
 

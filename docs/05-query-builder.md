@@ -30,6 +30,20 @@ providers). `Filter::from_json(value)` parses a Mongo-style descriptor
 (`{"field": {"$gt": 5}}`, `{"$and": [...]}`, `{"$or": [...]}`,
 `{"$not": ...}`) into a `Filter`.
 
+Null semantics follow SQL `IS NULL` on every backend: `IsNull(field)` matches
+a missing field or an explicit null, `IsNotNull(field)` requires the field to
+be present and non-null, `Eq(field, null)` compiles to `IS NULL` and
+`Ne(field, null)` to `IS NOT NULL` (no parameter is bound for either).
+
+String-filter semantics: `Contains`, `StartsWith` and `EndsWith` are literal
+substring/prefix/suffix matches and `Like` uses SQL wildcards (`%` any
+sequence, `_` exactly one character); all four are case-insensitive in
+memory and on MongoDB, and MongoDB compiles them to anchored, fully escaped
+regexes (a filter value is never a regex). SQL providers pass them to the
+backend's `LIKE` (with `ESCAPE` for the literal variants), so case
+sensitivity there follows the backend's collation (case-sensitive on
+PostgreSQL, case-insensitive for ASCII on SQLite).
+
 Helper constructors in `nosql_orm::macros` and the prelude: `eq_filter`,
 `ne_filter`, `gt_filter`, `gte_filter`, `lt_filter`, `lte_filter`,
 `in_filter`, `and_filter`, `or_filter`, `not_filter`, `is_null_filter`,
@@ -73,8 +87,8 @@ impl QueryBuilder {
     pub fn where_or(self, field, value) -> Self;
     pub fn where_and(self, field, value) -> Self;
     // combinators
-    pub fn combine_and(self, others: Vec<QueryBuilder>) -> Self;
-    pub fn combine_or(self, others: Vec<QueryBuilder>) -> Self;
+    pub fn and_group(self, others: Vec<QueryBuilder>) -> Self;
+    pub fn or_group(self, others: Vec<QueryBuilder>) -> Self;
     // ordering / paging
     pub fn order_by(self, order: OrderBy) -> Self;
     pub fn skip(self, n: u64) -> Self;
@@ -138,12 +152,15 @@ Used by `QueryBuilder::select`/`exclude` and `Repository::find_for_frontend`.
 ## Pagination
 
 ```rust
-pub struct Cursor { last_id, sort_field, sort_asc }
+pub struct Cursor { last_id, sort_field, sort_asc, last_value }
 pub struct PaginatedResult<T> { data: Vec<T>, next_cursor: Option<Cursor>, has_more: bool }
 ```
 
 `RepositoryQuery::find_with_cursor(Some(cursor))` appends the cursor filter and
-returns the next cursor.
+returns the next cursor. The cursor carries the last row's typed sort value
+(plus the id as tiebreaker) and `has_more` comes from a look-ahead read, so
+pagination works for numeric sort fields. Gap-free pagination needs the sort
+field to be unique (or to be the id).
 
 ---
 
@@ -154,14 +171,16 @@ returns the next cursor.
 provider.search(collection, &["title", "body"], "query").await?
 
 // Streaming (Storage trait — collect-then-stream default)
-let mut stream = provider.find_stream(collection, Some(filter)).await;
+let mut stream = provider.find_stream(collection, Some(filter));
 while let Some(Ok(doc)) = stream.next().await { /* ... */ }
 ```
 
-`search()` filters documents whose named fields contain the query
-(case-insensitive substring). Provider-native ranking (`$text`, `tsvector`,
-FTS5) is coming soon. `find_stream()` returns a `Pin<Box<dyn Stream>>`;
-`Repository::find_stream()` wraps it in a batched `QueryStream`.
+`search()` is term-based full-text search with in-memory ranking (the
+`SimpleAnalyzer`: lowercased terms, stop words, best match first), not a
+substring filter; `search_ranked` weights fields, and a provider with a
+native index (`$text`, `tsvector`, FTS5) can override it. `find_stream()`
+returns a `Pin<Box<dyn Stream>>`; `Repository::find_stream()` wraps it in a
+batched `QueryStream`.
 
 ---
 

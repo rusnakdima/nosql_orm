@@ -1,3 +1,11 @@
+// The relation registry is process-global and first-registration-wins: the
+// first `register_collection_relations` for a collection is kept and later
+// ones for the same collection are ignored. That is deliberate for an app
+// (one process, one schema) but makes tests and multi-app processes
+// order-dependent; callers that need a fresh registry use
+// `clear_relation_registry` (tests already serialise on it). Per-provider
+// registry state would remove the constraint but changes the public
+// free-function API, so it stays documented instead.
 use super::types::{RelationDef, WithRelations};
 use crate::entity::Entity;
 use crate::error::OrmResult;

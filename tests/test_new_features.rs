@@ -75,6 +75,50 @@ async fn test_json_transactions_rollback() {
 }
 
 #[tokio::test]
+async fn test_json_transactions_rollback_nested_data_dir() {
+  // The normal app shape: collections live in <base>/data, so a rollback that
+  // only restores files directly in <base> silently keeps the transaction's
+  // writes.
+  let dir = tempdir().unwrap();
+  tokio::fs::create_dir_all(dir.path().join("data"))
+    .await
+    .unwrap();
+  let provider = nosql_orm::providers::JsonProvider::new(dir.path())
+    .await
+    .unwrap();
+
+  provider
+    .insert("items", json!({"id": "base", "name": "Base"}))
+    .await
+    .unwrap();
+
+  let tx = provider.begin_transaction().await.unwrap();
+  provider
+    .insert(
+      "items",
+      json!({"id": "tx-rollback", "name": "ShouldNotExist"}),
+    )
+    .await
+    .unwrap();
+  // A collection first created inside the transaction must also disappear.
+  provider
+    .insert("new_collection", json!({"id": "created-in-tx"}))
+    .await
+    .unwrap();
+
+  provider.rollback_transaction(tx).await.unwrap();
+
+  let found = provider.find_by_id("items", "tx-rollback").await.unwrap();
+  assert!(found.is_none());
+  assert!(provider
+    .find_by_id("items", "base")
+    .await
+    .unwrap()
+    .is_some());
+  assert_eq!(provider.find_all("new_collection").await.unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn test_cdc_captures_changes() {
   let dir = tempdir().unwrap();
   let inner = nosql_orm::providers::JsonProvider::new(dir.path())
@@ -218,6 +262,57 @@ async fn test_tenant_isolation() {
   let t2_items = t2.find_all("items").await.unwrap();
   assert_eq!(t2_items.len(), 1);
   assert_eq!(t2_items[0]["name"], "T2 Item");
+}
+
+#[tokio::test]
+async fn test_tenant_writes_cannot_cross_tenants() {
+  use nosql_orm::query::Filter;
+
+  let dir = tempdir().unwrap();
+  let inner = nosql_orm::providers::JsonProvider::new(dir.path())
+    .await
+    .unwrap();
+  let t1 = TenantStorage::new(inner.clone(), "tenant-1");
+  let t2 = TenantStorage::new(inner, "tenant-2");
+
+  t1.insert("items", json!({"id": "1", "name": "T1 Item"}))
+    .await
+    .unwrap();
+
+  // Another tenant can neither read nor write the row.
+  assert!(t2.find_by_id("items", "1").await.unwrap().is_none());
+  assert!(t2
+    .update("items", "1", json!({"id": "1", "name": "Hijacked"}))
+    .await
+    .is_err());
+  assert!(t2
+    .patch("items", "1", json!({"name": "Hijacked"}))
+    .await
+    .is_err());
+  assert!(!t2.delete("items", "1").await.unwrap());
+
+  // Bulk writes are scoped by the injected tenant filter.
+  assert_eq!(
+    t2.update_many(
+      "items",
+      Some(Filter::Eq("id".to_string(), json!("1"))),
+      json!({"name": "Bulk"})
+    )
+    .await
+    .unwrap(),
+    0
+  );
+  assert_eq!(
+    t2.delete_many("items", Some(Filter::Eq("id".to_string(), json!("1"))))
+      .await
+      .unwrap(),
+    0
+  );
+
+  // The owner's row is untouched.
+  let doc = t1.find_by_id("items", "1").await.unwrap().unwrap();
+  assert_eq!(doc["name"], "T1 Item");
+  assert_eq!(doc["_tenant"], "tenant-1");
 }
 
 #[tokio::test]

@@ -391,11 +391,52 @@ fn to_postgres_param(value: &Value) -> Box<dyn tokio_postgres::types::ToSql + Sy
   }
 }
 
+// Raw execution against one connection, shared by the pool and the active
+// transaction connection so raw SQL inside a transaction joins it.
+async fn execute_raw_on(
+  client: &tokio_postgres::Client,
+  query: &str,
+  param_refs: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> OrmResult<RawResult> {
+  if statement_kind(query) == StatementKind::Write {
+    let affected_rows = map_err_query(client.execute(query, param_refs).await)?;
+    return Ok(RawResult {
+      columns: vec![],
+      rows: vec![],
+      affected_rows,
+      last_insert_id: None,
+    });
+  }
+
+  let rows = map_err_query(client.query(query, param_refs).await)?;
+
+  let columns: Vec<String> = rows
+    .first()
+    .map(|row| row.columns().iter().map(|c| c.name().to_string()).collect())
+    .unwrap_or_default();
+
+  let rows_data: Vec<Vec<Value>> = rows
+    .iter()
+    .map(|row| {
+      let json = row::row_to_json_postgres(row);
+      columns
+        .iter()
+        .map(|name| json.get(name).cloned().unwrap_or(Value::Null))
+        .collect()
+    })
+    .collect();
+
+  Ok(RawResult {
+    affected_rows: rows_data.len() as u64,
+    columns,
+    rows: rows_data,
+    last_insert_id: None,
+  })
+}
+
 #[async_trait]
 impl AdminCommands for PostgresProvider {
   async fn execute_raw(&self, query: &str, params: Vec<Value>) -> OrmResult<RawResult> {
-    let client = map_err_connection(self.pool.get().await)?;
-
     // The boxed parameters own the values; the references borrow from them
     // for the duration of the call. Nothing is leaked.
     let owned_params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
@@ -405,40 +446,15 @@ impl AdminCommands for PostgresProvider {
       .map(|param| param.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
       .collect();
 
-    if statement_kind(query) == StatementKind::Write {
-      let affected_rows = map_err_query(client.execute(query, &param_refs).await)?;
-      return Ok(RawResult {
-        columns: vec![],
-        rows: vec![],
-        affected_rows,
-        last_insert_id: None,
-      });
+    // Inside a transaction the raw statement must run on the transaction's
+    // connection, or a rollback would silently keep its effects.
+    let tx_guard = self.tx_connection.lock().await;
+    if let Some(client) = tx_guard.as_ref() {
+      return execute_raw_on(client, query, &param_refs).await;
     }
-
-    let rows = map_err_query(client.query(query, &param_refs).await)?;
-
-    let columns: Vec<String> = rows
-      .first()
-      .map(|row| row.columns().iter().map(|c| c.name().to_string()).collect())
-      .unwrap_or_default();
-
-    let rows_data: Vec<Vec<Value>> = rows
-      .iter()
-      .map(|row| {
-        let json = row::row_to_json_postgres(row);
-        columns
-          .iter()
-          .map(|name| json.get(name).cloned().unwrap_or(Value::Null))
-          .collect()
-      })
-      .collect();
-
-    Ok(RawResult {
-      affected_rows: rows_data.len() as u64,
-      columns,
-      rows: rows_data,
-      last_insert_id: None,
-    })
+    drop(tx_guard);
+    let client = map_err_connection(self.pool.get().await)?;
+    execute_raw_on(&client, query, &param_refs).await
   }
 
   async fn create_collection(

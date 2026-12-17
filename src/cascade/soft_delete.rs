@@ -7,16 +7,16 @@ use crate::query::Filter;
 use crate::relations::{RelationDef, RelationType, WithRelations};
 use crate::soft_delete::SoftDeletable;
 
-use crate::cascade::helpers::{cascade_value, insert_cascade_id, CascadeEntityRef};
+use crate::cascade::helpers::{cascade_key, cascade_value, insert_cascade_id, CascadeEntityRef};
 
 impl<P: Storage> crate::CascadeManager<P> {
   pub async fn soft_delete_cascade<E: Entity + WithRelations + SoftDeletable>(
     &self,
     entity_id: &str,
-    _relations: &[RelationDef],
+    relations: &[RelationDef],
     deleted_ids: &mut HashSet<String>,
   ) -> OrmResult<bool> {
-    if deleted_ids.contains(entity_id) {
+    if deleted_ids.contains(&cascade_key(&E::table_name(), entity_id)) {
       return Ok(true);
     }
 
@@ -35,7 +35,12 @@ impl<P: Storage> crate::CascadeManager<P> {
       collection,
     }) = to_process.pop()
     {
-      if let Some(entity_relations) = self.get_relations_for_collection(&collection) {
+      let entity_relations = if collection == E::table_name() {
+        Some(relations.to_vec())
+      } else {
+        self.get_relations_for_collection(&collection)
+      };
+      if let Some(entity_relations) = entity_relations {
         self
           .process_soft_delete_cascade(
             &current_id,

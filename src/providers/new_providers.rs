@@ -1,7 +1,7 @@
-// Re-exports of the provider implementations now living in `crate::providers`.
-//
-// Kept for backwards compatibility with code that referenced the coming-soon
-// stubs via `nosql_orm::new_providers::*`.
+// Compatibility aliases for the provider implementations living elsewhere in
+// `crate::providers` (the canonical paths). Kept for code that referenced the
+// former coming-soon stubs via `nosql_orm::new_providers::*`; nothing new
+// should be added here.
 
 #[cfg(feature = "sql-mssql")]
 pub type MssqlProvider = crate::providers::sql::MssqlProvider;

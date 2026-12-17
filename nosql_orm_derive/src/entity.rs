@@ -3,10 +3,10 @@ use quote::quote;
 use syn::{DeriveInput, Meta};
 
 pub fn generate_entity(input: &DeriveInput) -> TokenStream {
-  generate_orm_entity(input, false)
+  generate_orm_entity(input)
 }
 
-pub fn generate_orm_entity(input: &DeriveInput, is_orm_entity: bool) -> TokenStream {
+pub fn generate_orm_entity(input: &DeriveInput) -> TokenStream {
   let name = &input.ident;
   let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -170,12 +170,6 @@ pub fn generate_orm_entity(input: &DeriveInput, is_orm_entity: bool) -> TokenStr
 
   let mut all_outputs: Vec<proc_macro2::TokenStream> = Vec::new();
 
-  if is_orm_entity {
-    all_outputs.push(quote! {
-        #[derive(Serialize, Deserialize, Debug)]
-    });
-  }
-
   let has_soft_delete_attr = has_soft_delete || has_deleted_at_field;
   let timestamps_attr = timestamps;
 
@@ -308,7 +302,7 @@ pub fn generate_model(input: &DeriveInput) -> TokenStream {
 }
 
 pub fn generate_orm_entity_macro(input: &DeriveInput) -> TokenStream {
-  generate_orm_entity(input, true)
+  generate_orm_entity(input)
 }
 
 fn parse_relations_attr(tokens: &proc_macro2::TokenStream) -> Vec<proc_macro2::TokenStream> {
@@ -412,28 +406,48 @@ fn parse_index_list(tokens: &proc_macro2::TokenStream) -> Option<proc_macro2::To
   parse_index_attr(&ts_str)
 }
 
+// `#[sql_column("name", "type", "size"?, "unique"|"primary"?)]`.
+//
+// Size and modifier are position-independent after the type: the first
+// numeric part is the size (only meaningful for varchar/char), and a
+// `unique`/`primary` part sets the flag. This keeps the older
+// `("name", "type", "unique")` form working while the documented
+// `("name", "varchar", "255")` form no longer silently drops the size.
 fn parse_sql_column_attr(s: &str) -> Option<proc_macro2::TokenStream> {
   let parts: Vec<&str> = s.split(',').map(|p| p.trim().trim_matches('"')).collect();
   let name = parts.first()?.trim();
   let col_type = parts.get(1).map(|t| t.trim()).unwrap_or("text");
-  let is_unique = parts.get(2).copied() == Some("unique");
-  let is_primary = parts.get(2).copied() == Some("primary");
+
+  let mut size: Option<u32> = None;
+  let mut is_unique = false;
+  let mut is_primary = false;
+  for part in parts.iter().skip(2) {
+    match *part {
+      "unique" => is_unique = true,
+      "primary" => is_primary = true,
+      other => {
+        if let Ok(parsed) = other.parse::<u32>() {
+          size = Some(parsed);
+        }
+      }
+    }
+  }
 
   let sql_col_type = match col_type {
     "serial" => quote! { ::nosql_orm::sql::SqlColumnType::Serial },
     "bigserial" => quote! { ::nosql_orm::sql::SqlColumnType::BigSerial },
     "boolean" => quote! { ::nosql_orm::sql::SqlColumnType::Boolean },
     "integer" => quote! { ::nosql_orm::sql::SqlColumnType::Integer },
-    "bigint" => quote! { ::nosql_orm::sql::SqlColumnType::BigInteger },
-    "smallint" => quote! { ::nosql_orm::sql::SqlColumnType::SmallInteger },
+    "bigint" => quote! { ::nosql_orm::sql::SqlColumnType::BigInt },
+    "smallint" => quote! { ::nosql_orm::sql::SqlColumnType::SmallInt },
     "float" => quote! { ::nosql_orm::sql::SqlColumnType::Float },
     "double" => quote! { ::nosql_orm::sql::SqlColumnType::Double },
     "varchar" => {
-      let size: usize = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(255);
+      let size: u32 = size.unwrap_or(255);
       quote! { ::nosql_orm::sql::SqlColumnType::VarChar(#size) }
     }
     "char" => {
-      let size: usize = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+      let size: u32 = size.unwrap_or(1);
       quote! { ::nosql_orm::sql::SqlColumnType::Char(#size) }
     }
     "text" => quote! { ::nosql_orm::sql::SqlColumnType::Text },

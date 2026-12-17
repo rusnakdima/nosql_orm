@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::RwLock;
 
@@ -145,17 +146,10 @@ impl PrefixHolder {
   }
 
   pub fn full_table_name(&self, name: &str) -> String {
-    let guard = match self.prefixes.read() {
-      Ok(g) => g,
-      Err(_) => {
-        return name.to_string();
-      }
-    };
-    let mut result = name.to_string();
-    for v in guard.values() {
-      result = format!("{}{}", v, result);
-    }
-    result
+    // One canonical composition order, shared with `PrefixConfig::apply`:
+    // iterating the prefix map directly would make the table name depend on
+    // hash order.
+    self.get_config().apply(name)
   }
 }
 
@@ -173,5 +167,4 @@ impl Clone for PrefixHolder {
   }
 }
 
-use std::collections::HashMap;
 pub type TablePrefix = PrefixConfig;

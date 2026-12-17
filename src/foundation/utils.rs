@@ -77,3 +77,30 @@ pub fn value_kind(value: &serde_json::Value) -> &'static str {
     serde_json::Value::Object(_) => "object",
   }
 }
+
+// The one patch rule for every provider: `$inc` adds to numeric fields,
+// every other key is a shallow merge. Providers that can express it natively
+// (MongoDB) translate the operators; the rest apply this helper.
+pub fn apply_patch(mut base: serde_json::Value, patch: serde_json::Value) -> serde_json::Value {
+  if let (serde_json::Value::Object(ref mut target), serde_json::Value::Object(updates)) =
+    (&mut base, patch)
+  {
+    if let Some(inc_ops) = updates.get("$inc").and_then(|v| v.as_object()) {
+      for (field, delta) in inc_ops {
+        if let (Some(current), Some(delta_num)) = (target.get(field), delta.as_i64()) {
+          if let Some(new_val) = current.as_i64().map(|c| c + delta_num) {
+            target.insert(field.clone(), serde_json::json!(new_val));
+          } else if let Some(new_val) = current.as_f64().map(|c| c + delta_num as f64) {
+            target.insert(field.clone(), serde_json::json!(new_val));
+          }
+        }
+      }
+    }
+    for (key, value) in updates {
+      if key != "$inc" {
+        target.insert(key, value);
+      }
+    }
+  }
+  base
+}

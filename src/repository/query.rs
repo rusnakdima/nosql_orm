@@ -125,27 +125,43 @@ where
       None => (Some("id"), true),
     };
 
-    let docs = self
+    // One extra row is the look-ahead: its presence is the only reliable
+    // "there is another page" signal.
+    let fetch_limit = builder.limit.map(|limit| limit.saturating_add(1));
+    let mut docs = self
       .repo
       .provider
       .find_many(
         &table,
         filter.as_ref(),
         None,
-        builder.limit,
+        fetch_limit,
         sort_field,
         sort_asc,
       )
       .await?;
 
-    let has_more = docs.len() as u64 >= builder.limit.unwrap_or(0);
-    let next_cursor = docs.last().and_then(|doc| {
-      doc.get("id").and_then(|v| v.as_str()).map(|id| Cursor {
-        last_id: id.to_string(),
-        sort_field: sort_field.unwrap_or("id").to_string(),
-        sort_asc,
+    let has_more = match builder.limit {
+      Some(limit) => docs.len() as u64 > limit,
+      None => false,
+    };
+    if let (true, Some(limit)) = (has_more, builder.limit) {
+      docs.truncate(limit as usize);
+    }
+
+    let next_cursor = if has_more {
+      docs.last().and_then(|doc| {
+        let id = doc.get("id").and_then(|v| v.as_str())?.to_string();
+        let sort_field = sort_field.unwrap_or("id");
+        let last_value = doc
+          .get(sort_field)
+          .cloned()
+          .unwrap_or(Value::String(id.clone()));
+        Some(Cursor::new(id.clone(), sort_field.to_string(), sort_asc).with_last_value(last_value))
       })
-    });
+    } else {
+      None
+    };
 
     let entities: Vec<E> = docs
       .into_iter()
@@ -165,11 +181,12 @@ where
 
   pub async fn find_raw(self) -> OrmResult<Vec<Value>> {
     let filter = self.entity_filter();
+    let projection = self.builder.get_projection().cloned();
     let (sort_field, sort_asc) = match &self.builder.order {
       Some(o) => (Some(o.field.as_str()), o.direction == SortDirection::Asc),
       None => (None, true),
     };
-    self
+    let docs = self
       .repo
       .provider
       .find_many(
@@ -180,7 +197,18 @@ where
         sort_field,
         sort_asc,
       )
-      .await
+      .await?;
+    // The raw path returns documents, so the projection is applied here; the
+    // typed `find` keeps every field the entity needs to deserialize.
+    match projection {
+      Some(projection) => Ok(
+        docs
+          .into_iter()
+          .map(|doc| projection.apply_recursive(&doc))
+          .collect(),
+      ),
+      None => Ok(docs),
+    }
   }
 
   pub async fn count(self) -> OrmResult<u64> {
@@ -217,6 +245,7 @@ where
       provider: self.provider.clone(),
       events: self.events.clone(),
       query_timeout: self.query_timeout.clone(),
+      id_generator: self.id_generator.clone(),
       _phantom: std::marker::PhantomData,
     }
   }

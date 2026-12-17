@@ -11,14 +11,10 @@ async fn create_test_provider() -> (JsonProvider, TempDir) {
   (provider, temp_dir)
 }
 
-async fn create_provider_with_cache(
-  max_entries: usize,
-  ttl_seconds: Option<u64>,
-) -> (JsonProvider, TempDir) {
+async fn create_provider_with_cache(max_entries: usize) -> (JsonProvider, TempDir) {
   let temp_dir = TempDir::new().unwrap();
   let config = JsonProviderConfig::new(temp_dir.path()).with_cache_config(JsonCacheConfig {
     max_entries_per_collection: max_entries,
-    ttl_seconds,
   });
   let provider = JsonProvider::with_config(config).await.unwrap();
   (provider, temp_dir)
@@ -29,7 +25,6 @@ async fn test_json_provider_config_default() {
   let temp_dir = TempDir::new().unwrap();
   let config = JsonProviderConfig::new(temp_dir.path());
   assert_eq!(config.cache_config.max_entries_per_collection, 10000);
-  assert_eq!(config.cache_config.ttl_seconds, Some(3600));
 }
 
 #[tokio::test]
@@ -37,10 +32,8 @@ async fn test_json_provider_config_custom_cache() {
   let temp_dir = TempDir::new().unwrap();
   let config = JsonProviderConfig::new(temp_dir.path()).with_cache_config(JsonCacheConfig {
     max_entries_per_collection: 500,
-    ttl_seconds: None,
   });
   assert_eq!(config.cache_config.max_entries_per_collection, 500);
-  assert_eq!(config.cache_config.ttl_seconds, None);
 }
 
 #[tokio::test]
@@ -363,8 +356,10 @@ async fn test_flush_persists_to_disk() {
 }
 
 #[tokio::test]
-async fn test_cache_eviction_when_full() {
-  let (provider, _temp_dir) = create_provider_with_cache(3, None).await;
+async fn test_cache_bound_never_drops_documents() {
+  // The per-collection bound is a cache hint, never a data-loss trigger:
+  // the in-memory collection IS the source of truth that gets flushed.
+  let (provider, temp_dir) = create_provider_with_cache(3).await;
 
   for i in 0..5 {
     provider
@@ -374,7 +369,74 @@ async fn test_cache_eviction_when_full() {
   }
 
   let results = provider.find_all("users").await.unwrap();
-  assert_eq!(results.len(), 3);
+  assert_eq!(results.len(), 5);
+
+  // A fresh provider over the same folder (a reload from disk) sees all five.
+  drop(provider);
+  let reloaded = JsonProvider::new(temp_dir.path()).await.unwrap();
+  let results = reloaded.find_all("users").await.unwrap();
+  assert_eq!(results.len(), 5);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_flush_replaces_the_collection_file_atomically() {
+  let (provider, temp_dir) = create_test_provider().await;
+  provider
+    .insert("users", serde_json::json!({"id": "1"}))
+    .await
+    .unwrap();
+
+  let collection = temp_dir.path().join("users.json");
+  let snapshot = temp_dir.path().join("snapshot.json");
+  std::fs::hard_link(&collection, &snapshot).unwrap();
+
+  provider
+    .insert("users", serde_json::json!({"id": "2"}))
+    .await
+    .unwrap();
+
+  // A flush must write a new file and rename it over the collection. An
+  // in-place write mutates the shared inode, so the hard link would observe
+  // the new content; with rename it keeps the old snapshot.
+  let snap: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(&snapshot).unwrap()).unwrap();
+  assert_eq!(snap.as_array().unwrap().len(), 1);
+  let live: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(&collection).unwrap()).unwrap();
+  assert_eq!(live.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn test_flush_leaves_no_temp_file_behind() {
+  let (provider, temp_dir) = create_test_provider().await;
+  provider
+    .insert("users", serde_json::json!({"id": "1"}))
+    .await
+    .unwrap();
+
+  let mut entries = fs::read_dir(temp_dir.path()).await.unwrap();
+  while let Some(entry) = entries.next_entry().await.unwrap() {
+    let name = entry.file_name().to_string_lossy().to_string();
+    assert!(!name.contains(".tmp"), "leftover temp file: {}", name);
+  }
+}
+
+#[tokio::test]
+async fn test_stale_temp_file_does_not_corrupt_reads() {
+  let (provider, temp_dir) = create_test_provider().await;
+  provider
+    .insert("users", serde_json::json!({"id": "1"}))
+    .await
+    .unwrap();
+
+  // A crashed writer can leave a half-written temp file; readers must only
+  // ever look at the collection file itself.
+  fs::write(temp_dir.path().join("users.json.tmp-crashed"), "{\"trunc")
+    .await
+    .unwrap();
+  let rows = provider.find_all("users").await.unwrap();
+  assert_eq!(rows.len(), 1);
 }
 
 #[tokio::test]

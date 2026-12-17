@@ -1,10 +1,8 @@
 // RelationLoader struct and impl. Split from `mod.rs` (§17e); re-exported
 // under the original path.
-use super::super::registry::{
-  get_collection_relations, get_registered_collection_relations, get_relation_def,
-};
+use super::super::registry::get_collection_relations;
 use super::super::types::{RelationDef, RelationType, RelationValue};
-use crate::error::{OrmError, OrmResult};
+use crate::error::OrmResult;
 use crate::provider::Storage;
 use crate::query::Filter;
 use serde_json::Value;
@@ -13,8 +11,6 @@ use std::collections::HashMap;
 pub struct RelationLoader<P: Storage> {
   pub(crate) provider: P,
 }
-// because eager-relation loader kept for the relation-loading workstream
-#[allow(dead_code)]
 impl<P: Storage> RelationLoader<P> {
   pub fn new(provider: P) -> Self {
     Self { provider }
@@ -363,61 +359,6 @@ impl<P: Storage> RelationLoader<P> {
         &mut ancestors,
       )
       .await
-  }
-
-  fn find_child_relation(
-    &self,
-    parent_relation: &RelationDef,
-    segment: &str,
-  ) -> OrmResult<RelationDef> {
-    let target_collection = &parent_relation.target_collection;
-
-    if let Some(child_relations) = get_collection_relations(target_collection) {
-      if let Some(rel) = child_relations.iter().find(|r| r.name.as_str() == segment) {
-        return Ok(rel.clone());
-      }
-    }
-
-    let relations_from_def = Self::get_relations_for_collection(target_collection);
-    if let Some(rel) = relations_from_def
-      .iter()
-      .find(|r| r.name.as_str() == segment)
-    {
-      return Ok(rel.clone());
-    }
-
-    Err(OrmError::InvalidQuery(format!(
-      "Unknown relation '{}' on collection '{}'. Available relations: {:?}",
-      segment,
-      target_collection,
-      relations_from_def
-        .iter()
-        .map(|r| r.name.as_str())
-        .collect::<Vec<_>>()
-    )))
-  }
-
-  pub fn get_relations_for_collection(collection: &str) -> Vec<RelationDef> {
-    get_collection_relations(collection).unwrap_or_default()
-  }
-
-  fn get_relation_def_for_path(&self, docs: &[Value], segment: &str) -> OrmResult<RelationDef> {
-    if docs.is_empty() {
-      return Err(OrmError::Internal("No documents provided".into()));
-    }
-
-    let collection = docs[0]
-      .get("_collection")
-      .and_then(|v| v.as_str())
-      .unwrap_or("");
-
-    get_relation_def(collection, segment).ok_or_else(|| {
-      let available = get_registered_collection_relations(collection);
-      OrmError::Internal(format!(
-        "Unknown relation '{}' on collection '{}'. Available: {:?}",
-        segment, collection, available
-      ))
-    })
   }
 
   pub async fn load_relations_on_docs(

@@ -331,10 +331,39 @@ impl Storage for MongoProvider {
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
     let coll = self.db.collection::<Document>(collection);
-    let patch_doc = Self::json_to_bson(patch)?;
-    coll
-      .update_one(doc! { "_id": id }, doc! { "$set": patch_doc }, None)
-      .await?;
+    // The shared patch rule: `$inc` increments, every other key is set.
+    let Value::Object(fields) = patch else {
+      return Err(OrmError::InvalidInput(
+        "patch must be a JSON object".to_string(),
+      ));
+    };
+    let mut set_doc = Document::new();
+    let mut inc_doc = Document::new();
+    for (key, value) in fields {
+      if key == "$inc" {
+        let Value::Object(increments) = value else {
+          return Err(OrmError::InvalidInput(
+            "$inc must be a JSON object".to_string(),
+          ));
+        };
+        for (field, delta) in increments {
+          inc_doc.insert(field, Self::json_to_bson(delta)?);
+        }
+      } else {
+        set_doc.insert(key, Self::json_to_bson(value)?);
+      }
+    }
+    let mut update = Document::new();
+    if !set_doc.is_empty() {
+      update.insert("$set", set_doc);
+    }
+    if !inc_doc.is_empty() {
+      update.insert("$inc", inc_doc);
+    }
+    if update.is_empty() {
+      return Err(OrmError::InvalidInput("patch has no fields".to_string()));
+    }
+    coll.update_one(doc! { "_id": id }, update, None).await?;
     self
       .find_by_id(collection, id)
       .await?

@@ -117,3 +117,35 @@ async fn tree_writes_preserve_normal_creation_mode_and_ignore_non_record_links()
   provider.update("items", "one", doc).await.unwrap();
   assert_eq!(mode(&dir.join("one.json")), mode(&reference));
 }
+
+#[test]
+fn compatibility_export_paths_resolve_to_the_same_types() {
+  fn same<T>(_: std::marker::PhantomData<T>, _: std::marker::PhantomData<T>) {}
+
+  // Intentional duplicates: the root re-export and the providers module
+  // must name the same type.
+  type Fallback = nosql_orm::providers::FallbackProvider<
+    nosql_orm::providers::JsonProvider,
+    nosql_orm::providers::JsonProvider,
+  >;
+  same(
+    std::marker::PhantomData::<
+      nosql_orm::FallbackProvider<
+        nosql_orm::providers::JsonProvider,
+        nosql_orm::providers::JsonProvider,
+      >,
+    >,
+    std::marker::PhantomData::<Fallback>,
+  );
+
+  #[cfg(feature = "sql-mssql")]
+  same(
+    std::marker::PhantomData::<nosql_orm::new_providers::MssqlProvider>,
+    std::marker::PhantomData::<nosql_orm::providers::sql::MssqlProvider>,
+  );
+  #[cfg(feature = "couchdb")]
+  same(
+    std::marker::PhantomData::<nosql_orm::new_providers::CouchDbProvider>,
+    std::marker::PhantomData::<nosql_orm::providers::couchdb::CouchDbProvider>,
+  );
+}

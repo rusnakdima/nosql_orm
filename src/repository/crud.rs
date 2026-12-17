@@ -3,7 +3,6 @@ use crate::error::{OrmError, OrmResult};
 use crate::provider::Storage;
 use crate::query::Filter;
 use crate::timestamps::apply_timestamps;
-use crate::utils::generate_id;
 use crate::validators::Validate;
 use serde_json::Value;
 
@@ -20,7 +19,7 @@ where
   {
     entity.validate()?;
     if entity.get_id().is_none() {
-      entity.set_id(generate_id());
+      entity.set_id(self.id_generator.generate().await?);
     }
     let mut doc = entity.to_value()?;
     apply_timestamps(&mut doc, true);
@@ -115,7 +114,7 @@ where
     let mut count = 0;
     for mut entity in entities {
       if entity.get_id().is_none() {
-        entity.set_id(generate_id());
+        entity.set_id(self.id_generator.generate().await?);
       }
       let mut doc = entity.to_value()?;
       apply_timestamps(&mut doc, true);
@@ -149,18 +148,35 @@ where
     Ok(count)
   }
 
+  // Deletes every document matching `filter`. `None` matches every row on
+  // every provider; `delete_all()` is the explicit spelling of that.
   pub async fn delete_many(&self, filter: Option<Filter>) -> OrmResult<usize> {
     let filter = filter.map(|f| f.for_entity::<E>());
     self.provider.delete_many(&Self::collection(), filter).await
   }
 
+  // Deletes every document of this entity's collection.
+  pub async fn delete_all(&self) -> OrmResult<usize> {
+    self.provider.delete_many(&Self::collection(), None).await
+  }
+
   pub async fn patch(&self, id: impl AsRef<str>, patch: Value) -> OrmResult<E> {
+    let id = id.as_ref();
+    let before_doc = self.provider.find_by_id(&Self::collection(), id).await?;
     let patch = crate::entity::flatten_value::<E>(patch);
-    let stored = self
-      .provider
-      .patch(&Self::collection(), id.as_ref(), patch)
-      .await?;
-    E::from_value(stored)
+    let stored = self.provider.patch(&Self::collection(), id, patch).await?;
+    let result = E::from_value(stored)?;
+    if let Some(ref events) = self.events {
+      let before_value =
+        crate::entity::expand_value::<E>(before_doc.unwrap_or_else(|| serde_json::json!({})));
+      events
+        .dispatch_update(
+          &before_value,
+          &crate::entity::expand_value::<E>(result.to_value()?),
+        )
+        .await?;
+    }
+    Ok(result)
   }
 
   pub async fn save_from_value(&self, value: Value) -> OrmResult<E> {
@@ -177,7 +193,7 @@ where
     }
     let mut entity = E::from_value(value)?;
     if entity.get_id().is_none() {
-      entity.set_id(generate_id());
+      entity.set_id(self.id_generator.generate().await?);
     }
     let mut doc = entity.to_value()?;
     apply_timestamps(&mut doc, true);

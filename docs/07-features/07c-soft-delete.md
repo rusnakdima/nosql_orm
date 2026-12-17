@@ -167,8 +167,9 @@ async fn main() -> OrmResult<()> {
     println!("Count before delete: {}", count);
 
     // Soft delete
-    repo.soft_delete(&user.id.unwrap()).await?;
-    println!("Soft deleted user: {}", user.id.unwrap());
+    let id = user.id.clone().unwrap();
+    repo.soft_delete(&id).await?;
+    println!("Soft deleted user: {}", id);
 
     // Count (after delete - excludes soft deleted)
     let count = repo.count().await?;
@@ -179,8 +180,8 @@ async fn main() -> OrmResult<()> {
     println!("Count with deleted: {}", all.len());
 
     // Restore
-    repo.restore(&user.id.unwrap()).await?;
-    println!("Restored user: {}", user.id.unwrap());
+    repo.restore(&id).await?;
+    println!("Restored user: {}", id);
 
     // Count (restored)
     let count = repo.count().await?;

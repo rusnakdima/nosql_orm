@@ -19,14 +19,14 @@ Derive macros for automatic Entity, Model, OrmEntity, and Validate trait impleme
 
 ## OrmEntity Macro (Recommended)
 
-The `#[derive(OrmEntity)]` macro is the recommended way to define entities. It automatically adds `Serialize`, `Deserialize`, `Debug`, and `Clone` derives, making entity definition minimal.
+The `#[derive(OrmEntity)]` macro is the recommended way to define entities. It generates the `Entity` and `WithRelations` trait impls; you keep your own `Serialize`, `Deserialize` and `Debug` derives (the `Entity` trait requires them).
 
 ### Basic Usage
 
 ```rust
 use nosql_orm_derive::OrmEntity;
 
-#[derive(OrmEntity)]
+#[derive(Debug, Clone, Serialize, Deserialize, OrmEntity)]
 pub struct User {
     pub id: Option<String>,
     pub name: String,
@@ -34,10 +34,9 @@ pub struct User {
 }
 ```
 
-This automatically generates:
-- `#[derive(Serialize, Deserialize, Debug, Clone)]`
-- `impl Entity for User { ... }`
-- UUID-based IDs (via `generate_id()`)
+This generates:
+- `impl Entity for User { ... }` (with `generate_id()`-based ids when one is missing)
+- `impl WithRelations for User { ... }`
 
 ### With Options
 
@@ -146,9 +145,15 @@ Define SQL columns using `#[sql_column(...)]` or `#[sql_column = "..."]`:
 | Format | Description |
 |--------|-------------|
 | `#[sql_column("name", "type")]` | Column with type |
+| `#[sql_column("name", "varchar", "255")]` | Column with size (varchar/char) |
 | `#[sql_column("name", "type", "unique")]` | Unique column |
 | `#[sql_column("name", "type", "primary")]` | Primary key |
+| `#[sql_column("name", "varchar", "255", "unique")]` | Sized and unique |
 | `#[sql_column = "name,type"]` | Alternative syntax |
+
+After the type, a numeric part is the size (default 255 for `varchar`, 1
+for `char`) and a `unique`/`primary` part sets the flag; their order does
+not matter.
 
 ### Available SQL Types
 

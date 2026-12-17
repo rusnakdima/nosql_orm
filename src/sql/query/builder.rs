@@ -15,28 +15,41 @@ impl SqlQueryBuilder {
     self.dialect
   }
 
+  // Builds `col = placeholder` clauses with the values as bound parameters.
+  // The placeholders are numbered from 0 in clause order; a caller that adds
+  // more parameters after these (the WHERE of an UPDATE) starts numbering at
+  // `params.len()`.
   pub fn build_set_clause(
     &self,
     doc: &serde_json::Value,
     exclude_fields: &[&str],
-  ) -> OrmResult<Vec<String>> {
+  ) -> OrmResult<(Vec<String>, Vec<serde_json::Value>)> {
     let obj = doc
       .as_object()
       .ok_or_else(|| OrmError::Internal("Document must be an object".to_string()))?;
 
-    let clauses: Vec<String> = obj
-      .iter()
-      .filter(|(k, _)| !exclude_fields.contains(&k.as_str()))
-      .map(|(k, v)| {
-        Ok(format!(
-          "{} = {}",
-          self.dialect.quote_identifier(k),
-          self.value_to_sql(v)
-        ))
-      })
-      .collect::<OrmResult<Vec<String>>>()?;
+    let mut params = Vec::new();
+    let mut clauses = Vec::new();
+    for (k, v) in obj {
+      if exclude_fields.contains(&k.as_str()) {
+        continue;
+      }
+      let placeholder = self.dialect.parameter_placeholder(params.len());
+      params.push(v.clone());
+      clauses.push(format!(
+        "{} = {}",
+        self.dialect.quote_identifier(k),
+        placeholder
+      ));
+    }
 
-    Ok(clauses)
+    if clauses.is_empty() {
+      return Err(OrmError::InvalidInput(
+        "Document has no fields to set".to_string(),
+      ));
+    }
+
+    Ok((clauses, params))
   }
 
   pub fn value_to_sql(&self, value: &serde_json::Value) -> String {
@@ -61,13 +74,12 @@ impl SqlQueryBuilder {
           .join(", ");
         format!("({})", items)
       }
-      serde_json::Value::Object(obj) => {
-        let pairs = obj
-          .iter()
-          .map(|(k, v)| format!("{}: {}", k, self.value_to_sql(v)))
-          .collect::<Vec<_>>()
-          .join(", ");
-        format!("'{{{}}}'", pairs)
+      serde_json::Value::Object(_) => {
+        // A JSON object must stay valid JSON when it becomes text (the old
+        // `{k: v}` form was unparseable). Writes bind the value directly;
+        // this literal form is for display/explain paths only.
+        let json = serde_json::to_string(value).unwrap_or_default();
+        format!("'{}'", self.escape_string_literal(&json))
       }
     }
   }

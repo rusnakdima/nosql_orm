@@ -1,6 +1,10 @@
 use thiserror::Error;
 
+// `#[non_exhaustive]`: the variant set depends on enabled features (the
+// driver variants are gated), so consumers must keep a wildcard arm instead
+// of an exhaustive match that breaks when a feature is toggled.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum OrmError {
   #[error("Record not found: {0}")]
   NotFound(String),

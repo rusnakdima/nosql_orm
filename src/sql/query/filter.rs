@@ -4,6 +4,33 @@ use serde_json::Value;
 
 use super::builder::SqlQueryBuilder;
 
+// Escapes the LIKE metacharacters in a literal value, so Contains /
+// StartsWith / EndsWith match the text as written. The statement pairs this
+// with `ESCAPE '\'`.
+fn escape_like_literal(value: &str) -> String {
+  let mut escaped = String::with_capacity(value.len());
+  for ch in value.chars() {
+    match ch {
+      '\\' | '%' | '_' => {
+        escaped.push('\\');
+        escaped.push(ch);
+      }
+      _ => escaped.push(ch),
+    }
+  }
+  escaped
+}
+
+fn like_escape_clause(dialect: crate::sql::types::SqlDialect) -> &'static str {
+  use crate::sql::types::SqlDialect;
+  match dialect {
+    // MySQL treats a backslash inside a string literal as an escape, so the
+    // ESCAPE character itself must be doubled in the SQL text.
+    SqlDialect::MySQL => " ESCAPE '\\\\'",
+    SqlDialect::PostgreSQL | SqlDialect::SQLite => " ESCAPE '\\'",
+  }
+}
+
 fn validate_identifier(name: &str) -> OrmResult<()> {
   if name.is_empty() {
     return Err(OrmError::InvalidInput(
@@ -33,6 +60,12 @@ impl SqlQueryBuilder {
     match filter {
       Filter::Eq(field, value) => {
         validate_identifier(field)?;
+        if value.is_null() {
+          return Ok(format!(
+            "{} IS NULL",
+            self.dialect().quote_identifier(field)
+          ));
+        }
         Ok(format!(
           "{} = {}",
           self.dialect().quote_identifier(field),
@@ -41,6 +74,12 @@ impl SqlQueryBuilder {
       }
       Filter::Ne(field, value) => {
         validate_identifier(field)?;
+        if value.is_null() {
+          return Ok(format!(
+            "{} IS NOT NULL",
+            self.dialect().quote_identifier(field)
+          ));
+        }
         Ok(format!(
           "{} <> {}",
           self.dialect().quote_identifier(field),
@@ -116,17 +155,25 @@ impl SqlQueryBuilder {
       Filter::Contains(field, value) => {
         validate_identifier(field)?;
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          self.value_to_sql(&serde_json::json!(format!("%{}%", value)))
+          self.value_to_sql(&serde_json::json!(format!(
+            "%{}%",
+            escape_like_literal(value)
+          ))),
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::StartsWith(field, prefix) => {
         validate_identifier(field)?;
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          self.value_to_sql(&serde_json::json!(format!("{}%", prefix)))
+          self.value_to_sql(&serde_json::json!(format!(
+            "{}%",
+            escape_like_literal(prefix)
+          ))),
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::IsNull(field) => {
@@ -154,9 +201,13 @@ impl SqlQueryBuilder {
       Filter::EndsWith(field, suffix) => {
         validate_identifier(field)?;
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          self.value_to_sql(&serde_json::json!(format!("%{}", suffix)))
+          self.value_to_sql(&serde_json::json!(format!(
+            "%{}",
+            escape_like_literal(suffix)
+          ))),
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::Between(field, min, max) => {
@@ -190,7 +241,16 @@ impl SqlQueryBuilder {
   // values in the order the placeholders expect. This is what the SQL
   // providers execute, so a filter value never becomes SQL text.
   pub fn filter_to_sql_params(&self, filter: &Filter) -> OrmResult<(String, Vec<Value>)> {
-    let mut params = Vec::new();
+    self.filter_to_sql_params_after(filter, Vec::new())
+  }
+
+  // As `filter_to_sql_params`, but the placeholders continue after
+  // `params` (already-bound values, e.g. an UPDATE's SET clause).
+  pub fn filter_to_sql_params_after(
+    &self,
+    filter: &Filter,
+    mut params: Vec<Value>,
+  ) -> OrmResult<(String, Vec<Value>)> {
     let sql = self.filter_to_bound_sql(filter, &mut params)?;
     Ok((sql, params))
   }
@@ -205,6 +265,12 @@ impl SqlQueryBuilder {
     match filter {
       Filter::Eq(field, value) => {
         validate_identifier(field)?;
+        if value.is_null() {
+          return Ok(format!(
+            "{} IS NULL",
+            self.dialect().quote_identifier(field)
+          ));
+        }
         let placeholder = self.push_param(params, value.clone());
         Ok(format!(
           "{} = {}",
@@ -214,6 +280,12 @@ impl SqlQueryBuilder {
       }
       Filter::Ne(field, value) => {
         validate_identifier(field)?;
+        if value.is_null() {
+          return Ok(format!(
+            "{} IS NOT NULL",
+            self.dialect().quote_identifier(field)
+          ));
+        }
         let placeholder = self.push_param(params, value.clone());
         Ok(format!(
           "{} <> {}",
@@ -299,20 +371,28 @@ impl SqlQueryBuilder {
       }
       Filter::Contains(field, value) => {
         validate_identifier(field)?;
-        let placeholder = self.push_param(params, Value::String(format!("%{}%", value)));
+        let placeholder = self.push_param(
+          params,
+          Value::String(format!("%{}%", escape_like_literal(value))),
+        );
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          placeholder
+          placeholder,
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::StartsWith(field, prefix) => {
         validate_identifier(field)?;
-        let placeholder = self.push_param(params, Value::String(format!("{}%", prefix)));
+        let placeholder = self.push_param(
+          params,
+          Value::String(format!("{}%", escape_like_literal(prefix))),
+        );
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          placeholder
+          placeholder,
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::IsNull(field) => {
@@ -340,11 +420,15 @@ impl SqlQueryBuilder {
       }
       Filter::EndsWith(field, suffix) => {
         validate_identifier(field)?;
-        let placeholder = self.push_param(params, Value::String(format!("%{}", suffix)));
+        let placeholder = self.push_param(
+          params,
+          Value::String(format!("%{}", escape_like_literal(suffix))),
+        );
         Ok(format!(
-          "{} LIKE {}",
+          "{} LIKE {}{}",
           self.dialect().quote_identifier(field),
-          placeholder
+          placeholder,
+          like_escape_clause(self.dialect())
         ))
       }
       Filter::Between(field, min, max) => {

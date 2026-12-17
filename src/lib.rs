@@ -24,15 +24,16 @@ pub mod sql;
 pub mod structure;
 pub mod validators;
 
-// Not yet grouped: each moves into its module in a later phase.
+pub mod extensions;
 pub mod macros;
-pub mod redis_tx;
-pub mod sync;
-pub mod tenant;
-pub mod vector_search;
+pub mod transactions;
 
-mod core;
-pub use core::{document, error, utils};
+// Compatibility: the pre-grouping module paths stay valid.
+pub use extensions::{cdc, encryption, subscription, sync, tenant, vector_search};
+pub use transactions::{mongo_tx, redis_tx, write_buffer};
+
+mod foundation;
+pub use foundation::{document, error, utils};
 
 mod model;
 pub use model::{field_meta, model_helper, soft_delete, timestamps};
@@ -63,6 +64,8 @@ pub use timestamps::Timestamps;
 pub mod logging;
 pub mod providers;
 
+// Canonical path: `providers::FallbackProvider`; re-exported at the root for
+// compatibility.
 pub use providers::FallbackProvider;
 
 #[cfg(feature = "sql-clickhouse")]
@@ -90,18 +93,19 @@ pub use new_providers::RedisVectorProvider;
 
 #[cfg(feature = "query_cache")]
 pub mod cache;
-pub mod cdc;
-pub mod encryption;
-pub mod mongo_tx;
-pub mod new_providers;
+pub use providers::new_providers;
 #[cfg(feature = "pgvector")]
 pub mod pgvector;
-pub mod subscription;
 
 pub use nosql_orm_derive::Model;
 pub use nosql_orm_derive::ModelHelper;
 pub use nosql_orm_derive::OrmEntity;
 pub use nosql_orm_derive::Validate;
+
+// Re-exported for the exported macros, which must not rely on the caller
+// importing serde_json.
+#[doc(hidden)]
+pub use serde_json;
 
 pub use aggregation::{
   Aggregation, AggregationPipeline, GroupStage, LimitStage, MatchStage, ProjectStage, SkipStage,

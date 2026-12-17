@@ -27,7 +27,13 @@ pub enum Filter {
 impl Filter {
   pub fn matches(&self, doc: &Value) -> bool {
     match self {
+      // Null semantics follow SQL, the cross-backend reference: a missing
+      // field and an explicit null are both "null".
+      Filter::Eq(field, val) if val.is_null() => get_field(doc, field).is_none_or(|v| v.is_null()),
       Filter::Eq(field, val) => get_field(doc, field) == Some(val),
+      Filter::Ne(field, val) if val.is_null() => {
+        get_field(doc, field).is_some_and(|v| !v.is_null())
+      }
       Filter::Ne(field, val) => get_field(doc, field) != Some(val),
       Filter::Gt(field, val) => compare(doc, field, val, |o| o.is_gt()),
       Filter::Gte(field, val) => compare(doc, field, val, |o| o.is_ge()),
@@ -58,7 +64,7 @@ impl Filter {
       Filter::And(filters) => filters.iter().all(|f| f.matches(doc)),
       Filter::Or(filters) => filters.iter().any(|f| f.matches(doc)),
       Filter::Not(inner) => !inner.matches(doc),
-      Filter::IsNull(field) => get_field(doc, field).is_some_and(|v| v.is_null()),
+      Filter::IsNull(field) => get_field(doc, field).is_none_or(|v| v.is_null()),
       Filter::IsNotNull(field) => get_field(doc, field).is_some_and(|v| !v.is_null()),
       Filter::Between(field, min, max) => {
         if let Some(val) = get_field(doc, field) {
@@ -255,46 +261,41 @@ where
   }
 }
 
+// SQL LIKE: `%` matches any sequence, `_` matches exactly one character,
+// everything else is literal. Case-insensitive, matching `Contains` and the
+// other string filters. Iterative matcher that backtracks only to the last
+// `%`, so it is linear-ish and never recursive (no stack overflow on long
+// patterns).
 fn matches_like(s: &str, pattern: &str) -> bool {
-  let s_lower = s.to_lowercase();
-  let pattern_lower = pattern.to_lowercase();
+  let text: Vec<char> = s.to_lowercase().chars().collect();
+  let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
 
-  if pattern_lower == "%" {
-    return true;
-  }
+  let (mut ti, mut pi) = (0usize, 0usize);
+  let mut last_percent: Option<usize> = None;
+  let mut percent_match_start = 0usize;
 
-  let parts: Vec<&str> = pattern_lower.split('%').collect();
-  let mut pos = 0;
-
-  for (i, part) in parts.iter().enumerate() {
-    if part.is_empty() {
-      if i == 0 && pattern_lower.starts_with('%') && pattern_lower.len() > 1 {
-        continue;
-      }
-      if i == parts.len() - 1 && pattern_lower.ends_with('%') && pattern_lower.len() > 1 {
-        continue;
-      }
-      continue;
-    }
-
-    if let Some(found) = s_lower[pos..].find(part) {
-      if i == 0 && found != 0 && !pattern_lower.starts_with('%') {
-        return false;
-      }
-      pos = found + part.len();
+  while ti < text.len() {
+    if pi < pattern.len() && (pattern[pi] == '_' || pattern[pi] == text[ti]) {
+      ti += 1;
+      pi += 1;
+    } else if pi < pattern.len() && pattern[pi] == '%' {
+      last_percent = Some(pi);
+      percent_match_start = ti;
+      pi += 1;
+    } else if let Some(percent) = last_percent {
+      // Backtrack: let the last `%` swallow one more character.
+      percent_match_start += 1;
+      ti = percent_match_start;
+      pi = percent + 1;
     } else {
       return false;
     }
   }
 
-  if pattern_lower.ends_with('%') && !pattern_lower.starts_with('%') {
-    return s_lower.len() >= pos;
+  while pi < pattern.len() && pattern[pi] == '%' {
+    pi += 1;
   }
-  if !pattern_lower.ends_with('%') && !pattern_lower.starts_with('%') {
-    return pos == s_lower.len();
-  }
-
-  true
+  pi == pattern.len()
 }
 
 fn get_field<'a>(doc: &'a Value, field: &str) -> Option<&'a Value> {

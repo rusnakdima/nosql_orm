@@ -12,8 +12,6 @@ pub struct OptimizedQuery {
   pub warnings: Vec<String>,
 }
 
-// because query-optimizer seam reserved until the optimizer rule engine lands
-#[allow(dead_code)]
 pub struct QueryOptimizer {
   analyzers: HashMap<String, QueryAnalyzer>,
   rule_based_optimizer: bool,
@@ -25,6 +23,12 @@ impl QueryOptimizer {
       analyzers: HashMap::new(),
       rule_based_optimizer: true,
     }
+  }
+
+  // Turns the rule pass off; analyser hints and the cost estimate stay.
+  pub fn with_rule_based_optimizer(mut self, enabled: bool) -> Self {
+    self.rule_based_optimizer = enabled;
+    self
   }
 
   pub fn register_collection(&mut self, collection: &str, indexes: Vec<IndexInfo>) {
@@ -55,6 +59,9 @@ impl QueryOptimizer {
   }
 
   fn apply_rules(&self, _collection: &str, filter: &Filter, _warnings: &mut Vec<String>) -> Filter {
+    if !self.rule_based_optimizer {
+      return filter.clone();
+    }
     if let Filter::And(inner) = filter {
       if inner.is_empty() {
         return Filter::And(vec![]);

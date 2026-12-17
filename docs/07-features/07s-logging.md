@@ -9,11 +9,12 @@ Log queries for debugging and monitoring.
 The logging system uses a **wrapper pattern** for clean separation:
 
 ```rust
-// Logging strategy trait - implemented by loggers
+// Logging strategy trait - implemented by loggers (async)
+#[async_trait]
 pub trait LoggingStrategy {
-    fn log_start(&self, operation: &str, collection: &str);
-    fn log_complete(&self, operation: &str, collection: &str, duration_ms: u64, success: bool);
-    fn log_error(&self, operation: &str, collection: &str, error: &str);
+    async fn log_start(&self, operation: &str, collection: &str);
+    async fn log_complete(&self, operation: &str, collection: &str, duration_ms: u64, success: bool);
+    async fn log_error(&self, operation: &str, collection: &str, error: &str);
 }
 
 // Generic wrapper that wraps any Storage with any LoggingStrategy
@@ -29,9 +30,9 @@ pub struct ProviderWrapper<P, L> {
 
 ```rust
 pub trait LoggingStrategy: Send + Sync {
-    fn log_start(&self, operation: &str, collection: &str);
-    fn log_complete(&self, operation: &str, collection: &str, duration_ms: u64, success: bool);
-    fn log_error(&self, operation: &str, collection: &str, error: &str);
+    async fn log_start(&self, operation: &str, collection: &str);
+    async fn log_complete(&self, operation: &str, collection: &str, duration_ms: u64, success: bool);
+    async fn log_error(&self, operation: &str, collection: &str, error: &str);
 }
 ```
 
@@ -40,8 +41,8 @@ pub trait LoggingStrategy: Send + Sync {
 | Logger | Description |
 |--------|-------------|
 | `FileQueryLogger` | Logs to file |
-| `DbQueryLogger` | Logs to database collection |
-| `QueryLogger` | Console logging |
+| `DbQueryLogger<P: Storage>` | Persists entries into a collection of any provider; trims to `retention_count` when `max_logs` is exceeded |
+| `QueryLogger<P>` | Storage wrapper that traces every operation at `debug` on the `nosql_orm::query` target |
 
 ---
 
@@ -84,8 +85,11 @@ use nosql_orm::logging::{DbQueryLogger, ProviderWrapper};
 // Create provider
 let json_provider = JsonProvider::new("./data").await?;
 
-// Create DB logger (logs to "query_logs" collection)
-let db_logger = DbQueryLogger::new(json_provider);
+// Create DB logger (logs to "query_logs" collection). It takes a clone:
+// the logger owns the provider it writes to.
+let db_logger = DbQueryLogger::new(json_provider.clone())
+    .with_max_logs(10_000)
+    .with_retention_count(1_000);
 
 // Wrap with logging
 let wrapped = ProviderWrapper::new(json_provider, db_logger);
@@ -96,17 +100,12 @@ let repo = Repository::<User, _>::new(wrapped);
 
 ### Log Entry Structure
 
-```rust
-pub struct LogEntry {
-    pub timestamp: DateTime<Utc>,
-    pub level: String,       // "INFO", "DEBUG", "WARN", "ERROR"
-    pub operation: String,   // "insert", "find_by_id", "update", etc.
-    pub collection: String,   // Collection name
-    pub duration_ms: u64,     // Query duration
-    pub success: bool,
-    pub error: Option<String>,
-}
-```
+Each stored entry is a JSON document: `id`, `timestamp` (RFC 3339),
+`level`, `operation`, `collection`, `document_id`, `duration_ms`,
+`success`, `error`, `result_count` and, when present, `filter_summary`.
+
+When the stored count exceeds `max_logs`, the oldest entries (by
+`timestamp`, id as tiebreaker) are deleted until `retention_count` remain.
 
 ---
 
@@ -123,15 +122,18 @@ let wrapped = ProviderWrapper::new(provider, file_logger);
 
 ---
 
-## QueryLogger (Console)
+## QueryLogger (Tracing)
 
-Simple console logging:
+A `Storage` wrapper that emits one `tracing` event per operation (at
+`debug` on the `nosql_orm::query` target) and forwards to the inner
+provider. Enable the level in the application's subscriber to see them;
+`disable()`/`enable()` toggle it at runtime.
 
 ```rust
-use nosql_orm::logging::{QueryLogger, ProviderWrapper};
+use nosql_orm::logging::QueryLogger;
 
-let console_logger = QueryLogger::new();
-let wrapped = ProviderWrapper::new(provider, console_logger);
+let logged = QueryLogger::new(provider);
+let repo = Repository::<User, _>::new(logged);
 ```
 
 ---

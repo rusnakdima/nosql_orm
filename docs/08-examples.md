@@ -29,12 +29,14 @@ cargo run --example sql_mysql_example --features sql-mysql
 | `index_example.rs` | default | Indexes |
 | `decorator_example.rs` | default | Macros / attributes |
 | `relation_filter_example.rs` | default | Filtering relations |
+| `todo_like.rs` | default | Todo-style app model with cascades |
 | `todo_tasks_subtasks.rs` | default | Nested relations |
 | `todo_with_all_relations.rs` | default | All relation types |
 | `nested_relations_5_levels.rs` | default | Deep nesting |
 | `deep_relation_loading.rs` | default | Relation loading |
-| `taskflow_like.rs` | default | TaskFlow-style usage |
-| `derive_entity_test.rs`, `test_macro.rs`, `test_snake_case.rs` | default | Macro tests |
+| `derive_entity_test.rs` | default | Entity derive |
+| `test_macro.rs` | default | Macro behaviour |
+| `test_snake_case.rs` | default | Naming conversion |
 
 For a short walkthrough, see [getting started](01-introduction.md).
 For change capture, subscriptions, tenant isolation, encryption and vector

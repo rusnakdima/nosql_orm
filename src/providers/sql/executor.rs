@@ -59,22 +59,20 @@ impl<E: SqlExecutor> Storage for E {
       .as_object()
       .map(|map| map.keys().cloned().collect())
       .unwrap_or_default();
-    let values: Vec<String> = columns
+    // Values are placeholders; the values themselves are bound parameters,
+    // so no document text ever becomes SQL.
+    let placeholders: Vec<String> = (0..columns.len()).map(|i| self.placeholder(i)).collect();
+    let params: Vec<Value> = columns
       .iter()
-      .map(|column| {
-        doc
-          .get(column)
-          .map(|value| self.value_to_sql(value))
-          .unwrap_or_else(|| "NULL".to_string())
-      })
+      .map(|column| doc.get(column).cloned().unwrap_or(Value::Null))
       .collect();
     let refs: Vec<&str> = columns.iter().map(String::as_str).collect();
 
     // A plain INSERT (no RETURNING) then a read-back: the read-back is the
     // one flow all three backends share, so the document that comes back is
     // assembled by the same code everywhere.
-    let sql = self.build_insert_plain_sql(collection, &refs, &values);
-    self.execute(&sql, Vec::new()).await?;
+    let sql = self.build_insert_plain_sql(collection, &refs, &placeholders);
+    self.execute(&sql, params).await?;
 
     self
       .find_by_id(collection, &id)
@@ -131,9 +129,9 @@ impl<E: SqlExecutor> Storage for E {
   }
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value> {
-    let set_clauses = self.query_builder().build_set_clause(&doc, &["id"])?;
-    let sql = self.build_update_by_id_plain_sql(collection, &set_clauses);
-    let params = vec![Value::String(id.to_string())];
+    let (set_clauses, mut params) = self.query_builder().build_set_clause(&doc, &["id"])?;
+    let sql = self.build_update_by_id_plain_sql(collection, &set_clauses, params.len());
+    params.push(Value::String(id.to_string()));
     self.execute(&sql, params).await?;
 
     self
@@ -143,15 +141,14 @@ impl<E: SqlExecutor> Storage for E {
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
-    let set_clauses = self.query_builder().build_set_clause(&patch, &[])?;
-    let sql = self.build_update_by_id_plain_sql(collection, &set_clauses);
-    let params = vec![Value::String(id.to_string())];
-    self.execute(&sql, params).await?;
-
-    self
+    // One patch rule everywhere: read the row, apply `$inc` + shallow merge,
+    // write it back.
+    let existing = self
       .find_by_id(collection, id)
       .await?
-      .ok_or_else(|| OrmError::NotFound(format!("Document not found: {}", id)))
+      .ok_or_else(|| OrmError::NotFound(format!("Document not found: {}", id)))?;
+    let merged = crate::utils::apply_patch(existing, patch);
+    self.update(collection, id, merged).await
   }
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
@@ -180,16 +177,20 @@ impl<E: SqlExecutor> Storage for E {
     filter: Option<Filter>,
     updates: Value,
   ) -> OrmResult<usize> {
-    let set_clauses = self.query_builder().build_set_clause(&updates, &[])?;
+    let (set_clauses, set_params) = self.query_builder().build_set_clause(&updates, &[])?;
     let mut sql = self.build_update_sql(collection, &set_clauses);
-    let mut params: Vec<Value> = Vec::new();
 
-    if let Some(f) = filter {
-      let (clause, values) = self.query_builder().filter_to_sql_params(&f)?;
+    let params = if let Some(f) = filter {
+      // The WHERE placeholders continue after the SET parameters.
+      let (clause, values) = self
+        .query_builder()
+        .filter_to_sql_params_after(&f, set_params)?;
       sql.push_str(" WHERE ");
       sql.push_str(&clause);
-      params = values;
-    }
+      values
+    } else {
+      set_params
+    };
 
     Ok(self.execute(&sql, params).await? as usize)
   }
@@ -223,7 +224,7 @@ impl<E: SqlExecutor> Storage for E {
 
   async fn create_index(&self, collection: &str, index: &NosqlIndex) -> OrmResult<()> {
     let mut index_def = crate::sql::types::SqlIndexDef::new(
-      index.get_name().unwrap_or("idx_default"),
+      index.resolved_name(collection),
       collection,
       index.get_fields().iter().map(|(f, _)| f.clone()).collect(),
     );

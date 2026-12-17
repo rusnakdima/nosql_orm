@@ -17,6 +17,7 @@ use crate::provider::{
   IndexInfo, ProviderConfig, RawResult, SchemaIntrospection, Storage, TransactionControl,
   TransactionId,
 };
+use crate::providers::sql::adapter::TransactionState;
 use crate::providers::sql::common::SqlProviderHelpers;
 use crate::providers::sql::utils::{
   rewrite_portable_sql, statement_kind, value_as_u64, PlaceholderStyle, StatementKind,
@@ -38,7 +39,7 @@ pub struct OracleProvider {
   conn: Arc<tokio::sync::Mutex<oracle::Connection>>,
   dialect: SqlDialect,
   query_builder: SqlQueryBuilder,
-  transaction_manager: Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+  transaction_state: TransactionState,
 }
 
 impl OracleProvider {
@@ -84,7 +85,7 @@ impl OracleProvider {
       // so case never changes between creating a table and reading from it.
       dialect: SqlDialect::SQLite,
       query_builder: SqlQueryBuilder::new(SqlDialect::SQLite),
-      transaction_manager: Arc::new(tokio::sync::Mutex::new(None)),
+      transaction_state: TransactionState::new(),
     })
   }
 
@@ -662,49 +663,28 @@ impl AdminCommands for OracleProvider {
 #[async_trait]
 impl TransactionControl for OracleProvider {
   async fn begin_transaction(&self) -> OrmResult<TransactionId> {
-    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
-    let mut guard = self.transaction_manager.lock().await;
-    if guard.is_some() {
-      return Err(OrmError::Transaction(
-        "Transaction already active".to_string(),
-      ));
-    }
-    *guard = Some(id.clone());
-    Ok(id)
+    self
+      .transaction_state
+      .reserve("Transaction already active")
+      .await
   }
 
   async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    {
-      let guard = self.transaction_manager.lock().await;
-      match guard.as_ref() {
-        Some(active_id) if active_id == &id => {}
-        Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-        None => return Err(OrmError::Transaction("No active transaction".to_string())),
-      }
-    }
-
+    self.transaction_state.validate(&id).await?;
     self.with_connection(|conn| conn.commit()).await?;
-    *self.transaction_manager.lock().await = None;
+    self.transaction_state.clear().await;
     Ok(())
   }
 
   async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
-    {
-      let guard = self.transaction_manager.lock().await;
-      match guard.as_ref() {
-        Some(active_id) if active_id == &id => {}
-        Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-        None => return Err(OrmError::Transaction("No active transaction".to_string())),
-      }
-    }
-
+    self.transaction_state.validate(&id).await?;
     self.with_connection(|conn| conn.rollback()).await?;
-    *self.transaction_manager.lock().await = None;
+    self.transaction_state.clear().await;
     Ok(())
   }
 
   async fn is_transaction_active(&self) -> OrmResult<bool> {
-    Ok(self.transaction_manager.lock().await.is_some())
+    Ok(self.transaction_state.is_active().await)
   }
 }
 

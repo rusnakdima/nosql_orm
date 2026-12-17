@@ -106,11 +106,19 @@ array under `dir/data` if that directory exists, otherwise under `dir`.
 `NOSQL_ORM_DATA_DIR` supplies the parent for relative paths. Collection names
 must be nonempty, at most 255 bytes and free of `..`, `/`, `\` and leading dots.
 Index declarations persist in `_indexes.json` but do not accelerate scans.
+One process owns a folder: a flush is atomic (temp file + rename) and
+serialised per collection, but writes made by another process to the same
+files are not detected (last whole-file flush wins).
 Use `JsonProvider::with_config(config).await?` with
-`providers::json::JsonProviderConfig` to set cache limits or a structure manifest.
+`providers::json::JsonProviderConfig` to attach a structure manifest; the
+`JsonCacheConfig` limit is retained for API compatibility and never evicts
+documents (the in-memory collection is the source of truth).
 
 `JsonTreeProvider::new(dir)?` is synchronous and stores one file per
-document. It persists writes per call and cannot open a transaction.
+document. It persists writes per call and cannot open a transaction. It
+shares the flat provider's rules: collection names are one validated path
+component, `insert` mints a missing id, `patch` applies `$inc` plus a
+shallow merge, and `delete_many(None)` removes every document.
 
 ### Connections
 

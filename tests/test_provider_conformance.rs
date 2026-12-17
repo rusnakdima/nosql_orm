@@ -7,14 +7,14 @@
 //
 // Two answers exist and both are asserted:
 //
-//   * a provider that advertises `Capability::Transactions` (SQLite — one
-//     connection for the provider's lifetime) must roll a transaction that
-//     failed mid-way back to exactly the state it had before
-//     `begin_transaction`, and a commit must make its writes durable;
-//   * a provider that does not (JSON, PostgreSQL, MySQL, MongoDB, Redis)
-//     must fail every transaction entry point with `NotSupported` instead of
-//     handing out an id that cannot undo anything, and a single write that
-//     fails must leave no partial row behind.
+//   * a provider that advertises `Capability::Transactions` (SQLite, JSON,
+//     PostgreSQL, MySQL) must roll a transaction that failed mid-way back to
+//     exactly the state it had before `begin_transaction`, and a commit must
+//     make its writes durable;
+//   * a provider that does not (MongoDB, Redis) must fail every transaction
+//     entry point with `NotSupported` instead of handing out an id that
+//     cannot undo anything, and a single write that fails must leave no
+//     partial row behind.
 //
 // Hermetic: the JSON suite runs on the default feature set and the SQLite
 // suite with `sql-sqlite`; both always run. The server-backed suites are
@@ -133,6 +133,13 @@ where
   assert_eq!(patched["score"], 5);
   assert_eq!(patched["tier"], "gold");
 
+  // `$inc` is an increment on every provider, never a literal field.
+  let patched = provider
+    .patch(collection, "c-1", json!({"$inc": {"score": 2}}))
+    .await?;
+  assert_eq!(patched["score"], 7);
+  assert!(patched.get("$inc").is_none());
+
   // update_many applies to every match and reports how many it touched.
   let touched = provider
     .update_many(
@@ -171,6 +178,14 @@ where
   let remaining = provider.find_all(collection).await?;
   assert_eq!(ids(&remaining)?, vec!["c-1"]);
   assert_eq!(remaining[0]["name"], "Zed");
+
+  // delete_many(None) means "match all" on every backend, like SQL's
+  // DELETE without a WHERE clause. A provider that silently deletes
+  // nothing here would make the same call a no-op on one backend and a
+  // wipe on another.
+  let wiped = provider.delete_many(collection, None).await?;
+  assert_eq!(wiped, 1);
+  assert_eq!(provider.count(collection, None).await?, 0);
 
   Ok(())
 }
@@ -404,6 +419,28 @@ mod json_backend {
     let (provider, _temp) = provider().await?;
     let bridge: DynBackend = std::sync::Arc::new(provider);
     assert_storage_contract(&bridge, "json_bridge").await
+  }
+
+  #[tokio::test]
+  async fn json_treats_an_absent_collection_as_empty() -> OrmResult<()> {
+    let (provider, _temp) = provider().await?;
+    let collection = "never_written";
+    // Reads see an absent collection as empty...
+    assert!(provider
+      .find_many(collection, None, None, None, None, true)
+      .await?
+      .is_empty());
+    assert_eq!(provider.count(collection, None).await?, 0);
+    assert!(provider.find_by_id(collection, "x").await?.is_none());
+    // ...and bulk writes have nothing to touch (0, not NotFound).
+    assert_eq!(
+      provider
+        .update_many(collection, None, json!({"a": 1}))
+        .await?,
+      0
+    );
+    assert_eq!(provider.delete_many(collection, None).await?, 0);
+    Ok(())
   }
 }
 

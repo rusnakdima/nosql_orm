@@ -208,6 +208,19 @@ impl NosqlIndex {
     self.name.as_deref()
   }
 
+  // The name a provider will store the index under: the explicit one, or a
+  // stable name derived from the collection and the indexed fields. Two
+  // unnamed indexes on different fields therefore never collide.
+  pub fn resolved_name(&self, collection: &str) -> String {
+    match &self.name {
+      Some(name) => name.clone(),
+      None => {
+        let fields: Vec<&str> = self.fields.iter().map(|(f, _)| f.as_str()).collect();
+        format!("idx_{}_{}", collection, fields.join("_"))
+      }
+    }
+  }
+
   pub fn get_fields(&self) -> &[(String, i32)] {
     &self.fields
   }

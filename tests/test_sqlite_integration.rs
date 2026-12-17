@@ -478,4 +478,142 @@ mod sqlite_integration_tests {
 
     Ok(())
   }
+
+  #[tokio::test]
+  async fn test_schema_manager_administers_through_a_provider() -> OrmResult<()> {
+    use nosql_orm::schema::{PrefixConfig, Schema, SchemaManager};
+
+    let db_path = format!("{}.schema", get_db_path());
+    let _ = fs::remove_file(&db_path);
+    let provider = SqliteProvider::connect(&db_path).await?;
+
+    // `new()` has no provider: it maps names but cannot create anything.
+    let names_only = SchemaManager::new();
+    assert_eq!(names_only.full_table_name("managed"), "managed");
+
+    let manager = SchemaManager::with_provider(provider.clone())
+      .with_prefix_config(PrefixConfig::new().env_prefix("test_"));
+
+    manager.create_collection(&Schema::new("managed")).await?;
+    let table = manager.full_table_name("managed");
+    assert_eq!(table, "test_managed");
+    let found = AdminCommands::execute_raw(
+      &provider,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
+      vec![serde_json::json!(table)],
+    )
+    .await?;
+    assert_eq!(found.rows.len(), 1);
+
+    manager.drop_collection("managed").await?;
+    let found = AdminCommands::execute_raw(
+      &provider,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
+      vec![serde_json::json!(table)],
+    )
+    .await?;
+    assert!(found.rows.is_empty());
+
+    let _ = fs::remove_file(&db_path);
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn test_unnamed_sql_indexes_do_not_collide() -> OrmResult<()> {
+    use nosql_orm::nosql_index::NosqlIndex;
+
+    let db_path = format!("{}.idx", get_db_path());
+    let _ = fs::remove_file(&db_path);
+    let provider = SqliteProvider::connect(&db_path).await?;
+    AdminCommands::execute_raw(
+      &provider,
+      "CREATE TABLE idx_probe (id TEXT PRIMARY KEY, a TEXT, b TEXT)",
+      vec![],
+    )
+    .await?;
+
+    // Two unnamed indexes on different columns must both exist; a fixed
+    // idx_default name makes the second CREATE INDEX fail.
+    Storage::create_index(&provider, "idx_probe", &NosqlIndex::single("a", 1)).await?;
+    Storage::create_index(&provider, "idx_probe", &NosqlIndex::single("b", 1)).await?;
+
+    let indexes = Storage::list_indexes(&provider, "idx_probe").await?;
+    assert!(indexes.iter().any(|i| i.fields.contains(&"a".to_string())));
+    assert!(indexes.iter().any(|i| i.fields.contains(&"b".to_string())));
+
+    let _ = fs::remove_file(&db_path);
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn test_sql_writes_bind_values_as_parameters() -> OrmResult<()> {
+    use nosql_orm::provider::Storage;
+
+    let db_path = format!("{}.bound", get_db_path());
+    let _ = fs::remove_file(&db_path);
+    let provider = SqliteProvider::connect(&db_path).await?;
+    AdminCommands::execute_raw(
+      &provider,
+      "CREATE TABLE payloads (id TEXT PRIMARY KEY, note TEXT, meta TEXT, tags TEXT)",
+      vec![],
+    )
+    .await?;
+
+    // A value that is also SQL, a quote, a backslash and non-scalar values.
+    let doc = serde_json::json!({
+      "id": "p-1",
+      "note": "it's a \\ backslash; DROP TABLE payloads; --",
+      "meta": {"nested": {"k": "v"}, "n": 1},
+      "tags": ["a", "b'c"],
+    });
+    Storage::insert(&provider, "payloads", doc.clone()).await?;
+
+    let read = Storage::find_by_id(&provider, "payloads", "p-1")
+      .await?
+      .unwrap();
+    assert_eq!(read["note"], doc["note"]);
+    // Objects and arrays are stored as JSON text on SQL backends; the text
+    // must be valid JSON for the original value, never a corrupt literal.
+    assert_eq!(
+      serde_json::from_str::<serde_json::Value>(read["meta"].as_str().unwrap()).unwrap(),
+      doc["meta"]
+    );
+    assert_eq!(
+      serde_json::from_str::<serde_json::Value>(read["tags"].as_str().unwrap()).unwrap(),
+      doc["tags"]
+    );
+    // The payload was data, not SQL: the table still exists.
+    assert_eq!(Storage::count(&provider, "payloads", None).await?, 1);
+
+    // update and patch bind their SET values too.
+    Storage::update(
+      &provider,
+      "payloads",
+      "p-1",
+      serde_json::json!({"id": "p-1", "note": "updated 'quoted' \\ value"}),
+    )
+    .await?;
+    let read = Storage::find_by_id(&provider, "payloads", "p-1")
+      .await?
+      .unwrap();
+    assert_eq!(read["note"], "updated 'quoted' \\ value");
+
+    Storage::patch(
+      &provider,
+      "payloads",
+      "p-1",
+      serde_json::json!({"meta": {"patched": true}}),
+    )
+    .await?;
+    let read = Storage::find_by_id(&provider, "payloads", "p-1")
+      .await?
+      .unwrap();
+    assert_eq!(
+      serde_json::from_str::<serde_json::Value>(read["meta"].as_str().unwrap()).unwrap(),
+      serde_json::json!({"patched": true})
+    );
+
+    let _ = fs::remove_file(&db_path);
+    Ok(())
+  }
 }

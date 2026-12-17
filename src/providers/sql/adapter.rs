@@ -71,12 +71,56 @@ impl SqlDialectStrategy for MySqlDialect {
   }
 }
 
+// The transaction state machine every connection-owning SQL backend needs:
+// at most one active transaction id, with one reserve/validate/clear body and
+// one set of messages. Drivers that do not use the full adapter still share
+// this instead of re-implementing the checks.
+#[derive(Clone, Default)]
+pub struct TransactionState {
+  inner: Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+}
+
+impl TransactionState {
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  // Atomic check-and-reserve: concurrent begins cannot both win. The caller
+  // supplies the already-active message so each backend keeps its wording.
+  pub async fn reserve(&self, already_active: &str) -> OrmResult<TransactionId> {
+    let mut state = self.inner.lock().await;
+    if state.is_some() {
+      return Err(OrmError::Transaction(already_active.to_string()));
+    }
+    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
+    *state = Some(id.clone());
+    Ok(id)
+  }
+
+  // One validation body for every commit and rollback.
+  pub async fn validate(&self, id: &TransactionId) -> OrmResult<()> {
+    match self.inner.lock().await.as_ref() {
+      Some(active) if active == id => Ok(()),
+      Some(_) => Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
+      None => Err(OrmError::Transaction("No active transaction".to_string())),
+    }
+  }
+
+  pub async fn clear(&self) {
+    *self.inner.lock().await = None;
+  }
+
+  pub async fn is_active(&self) -> bool {
+    self.inner.lock().await.is_some()
+  }
+}
+
 // Dialect-local state shared by every connection-owning SQL backend. The pool
 // itself stays in the provider: rusqlite, deadpool-postgres and mysql_async
 // pools have no common type, and `SqlExecutor` is the seam that runs SQL.
 pub struct SqlStorageAdapter<D: SqlDialectStrategy> {
   query_builder: SqlQueryBuilder,
-  transaction_state: Arc<tokio::sync::Mutex<Option<TransactionId>>>,
+  transaction_state: TransactionState,
   _dialect: PhantomData<D>,
 }
 
@@ -84,7 +128,7 @@ impl<D: SqlDialectStrategy> Clone for SqlStorageAdapter<D> {
   fn clone(&self) -> Self {
     Self {
       query_builder: self.query_builder.clone(),
-      transaction_state: Arc::clone(&self.transaction_state),
+      transaction_state: self.transaction_state.clone(),
       _dialect: PhantomData,
     }
   }
@@ -100,7 +144,7 @@ impl<D: SqlDialectStrategy> SqlStorageAdapter<D> {
   pub fn new() -> Self {
     Self {
       query_builder: SqlQueryBuilder::new(D::dialect()),
-      transaction_state: Arc::new(tokio::sync::Mutex::new(None)),
+      transaction_state: TransactionState::new(),
       _dialect: PhantomData,
     }
   }
@@ -113,40 +157,29 @@ impl<D: SqlDialectStrategy> SqlStorageAdapter<D> {
     &self.query_builder
   }
 
-  // Exposed so a backend can still run BEGIN/COMMIT/ROLLBACK on its own
-  // connection while all state transitions go through the methods below.
-  pub fn transaction_state(&self) -> &Arc<tokio::sync::Mutex<Option<TransactionId>>> {
+  // Exposed so a backend can share the state machine.
+  pub fn transaction_state(&self) -> &TransactionState {
     &self.transaction_state
   }
 
   // Atomic check-and-reserve: concurrent begins cannot both win. The caller
   // supplies the already-active message so each backend keeps its wording.
   pub async fn reserve_transaction(&self, already_active: &str) -> OrmResult<TransactionId> {
-    let mut state = self.transaction_state.lock().await;
-    if state.is_some() {
-      return Err(OrmError::Transaction(already_active.to_string()));
-    }
-    let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
-    *state = Some(id.clone());
-    Ok(id)
+    self.transaction_state.reserve(already_active).await
   }
 
   // One validation body for every commit and rollback. The messages are the
   // ones the three backends already returned.
   pub async fn validate_transaction(&self, id: &TransactionId) -> OrmResult<()> {
-    match self.transaction_state.lock().await.as_ref() {
-      Some(active) if active == id => Ok(()),
-      Some(_) => Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
-      None => Err(OrmError::Transaction("No active transaction".to_string())),
-    }
+    self.transaction_state.validate(id).await
   }
 
   pub async fn clear_transaction(&self) {
-    *self.transaction_state.lock().await = None;
+    self.transaction_state.clear().await;
   }
 
   pub async fn is_transaction_active(&self) -> bool {
-    self.transaction_state.lock().await.is_some()
+    self.transaction_state.is_active().await
   }
 }
 

@@ -1,5 +1,6 @@
 use crate::constraints::{ColumnDef, IndexDef};
 use crate::error::OrmResult;
+use crate::provider::AdminCommands;
 use crate::schema::prefix::PrefixConfig;
 
 #[derive(Debug, Clone)]
@@ -36,18 +37,34 @@ impl Schema {
   }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SchemaManager {
+// Prefix-aware schema administration.
+//
+// The collection methods exist only when a provider is attached
+// (`SchemaManager::with_provider`): without one there is nothing to create a
+// collection in, so `SchemaManager::new()` is a pure name mapper rather than
+// a manager that silently reports success.
+#[derive(Debug, Clone)]
+pub struct SchemaManager<P = ()> {
   prefix_config: PrefixConfig,
+  provider: P,
 }
 
-impl SchemaManager {
+impl Default for SchemaManager<()> {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl SchemaManager<()> {
   pub fn new() -> Self {
     Self {
       prefix_config: PrefixConfig::default(),
+      provider: (),
     }
   }
+}
 
+impl<P> SchemaManager<P> {
   pub fn with_prefix_config(mut self, config: PrefixConfig) -> Self {
     self.prefix_config = config;
     self
@@ -56,16 +73,23 @@ impl SchemaManager {
   pub fn full_table_name(&self, collection: &str) -> String {
     self.prefix_config.apply(collection)
   }
+}
+
+impl<P: AdminCommands> SchemaManager<P> {
+  pub fn with_provider(provider: P) -> Self {
+    Self {
+      prefix_config: PrefixConfig::default(),
+      provider,
+    }
+  }
 
   pub async fn create_collection(&self, schema: &Schema) -> OrmResult<()> {
     let table_name = self.full_table_name(&schema.name);
-    let _ = table_name;
-    Ok(())
+    self.provider.create_collection(&table_name, None).await
   }
 
   pub async fn drop_collection(&self, name: &str) -> OrmResult<()> {
     let table_name = self.full_table_name(name);
-    let _ = table_name;
-    Ok(())
+    self.provider.drop_collection(&table_name).await
   }
 }

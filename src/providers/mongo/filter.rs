@@ -1,37 +1,22 @@
 use mongodb::bson::{doc, to_bson, Bson, Document};
 
-use crate::error::{OrmError, OrmResult};
+use crate::error::OrmResult;
 use crate::providers::mongo::helpers::regex_escape;
 use crate::query::Filter;
 
-const MAX_PATTERN_LENGTH: usize = 500;
-const MAX_REPEAT_COUNT: usize = 1000;
-
-fn validate_regex_pattern(pattern: &str) -> OrmResult<()> {
-  if pattern.len() > MAX_PATTERN_LENGTH {
-    return Err(OrmError::InvalidInput(format!(
-      "Regex pattern exceeds maximum length of {}",
-      MAX_PATTERN_LENGTH
-    )));
+// SQL LIKE (`%` any sequence, `_` one character) as an anchored regex. Every
+// other character is escaped, so a filter value never becomes a regex.
+fn like_to_regex(pattern: &str) -> String {
+  let mut regex = String::from("^");
+  for ch in pattern.chars() {
+    match ch {
+      '%' => regex.push_str(".*"),
+      '_' => regex.push('.'),
+      other => regex.push_str(&regex_escape(&other.to_string())),
+    }
   }
-  let repeat_count = pattern.matches("{/").count();
-  if repeat_count > MAX_REPEAT_COUNT {
-    return Err(OrmError::InvalidInput(format!(
-      "Regex pattern contains too many repetition quantifiers (max {})",
-      MAX_REPEAT_COUNT
-    )));
-  }
-  if pattern.contains("(?")
-    || pattern.contains("(?=")
-    || pattern.contains("(?!")
-    || pattern.contains("(?<=")
-    || pattern.contains("(?<!")
-  {
-    return Err(OrmError::InvalidInput(
-      "Regex lookahead/lookbehind assertions not allowed".to_string(),
-    ));
-  }
-  Ok(())
+  regex.push('$');
+  regex
 }
 
 // The public field name `id` is stored as BSON `_id`. Reads normalize it back
@@ -48,9 +33,19 @@ fn filter_field(field: &str) -> &str {
 
 pub fn filter_to_doc(filter: &Filter) -> OrmResult<Document> {
   match filter {
+    // Null semantics follow SQL, the cross-backend reference: `{field: null}`
+    // matches a missing field or an explicit null, `$ne: null` excludes both.
+    Filter::Eq(f, v) if v.is_null() => {
+      let field = filter_field(f);
+      Ok(doc! { field: Bson::Null })
+    }
     Filter::Eq(f, v) => {
       let field = filter_field(f);
       Ok(doc! { field: to_bson(v).unwrap_or(Bson::Null) })
+    }
+    Filter::Ne(f, v) if v.is_null() => {
+      let field = filter_field(f);
+      Ok(doc! { field: { "$ne": Bson::Null } })
     }
     Filter::Ne(f, v) => {
       let field = filter_field(f);
@@ -93,9 +88,10 @@ pub fn filter_to_doc(filter: &Filter) -> OrmResult<Document> {
       Ok(doc! { field: { "$elemMatch": { "$eq": to_bson(v).unwrap_or(Bson::Null) } } })
     }
     Filter::Contains(f, sub) => {
-      validate_regex_pattern(sub)?;
+      // Literal, case-insensitive substring - the same meaning as in memory.
+      let escaped = regex_escape(sub);
       let field = filter_field(f);
-      Ok(doc! { field: { "$regex": sub, "$options": "i" } })
+      Ok(doc! { field: { "$regex": escaped, "$options": "i" } })
     }
     Filter::StartsWith(f, prefix) => {
       let escaped = regex_escape(prefix);
@@ -125,16 +121,15 @@ pub fn filter_to_doc(filter: &Filter) -> OrmResult<Document> {
     Filter::Not(inner) => Ok(doc! { "$nor": [filter_to_doc(inner)?] }),
     Filter::IsNull(f) => {
       let field = filter_field(f);
-      Ok(doc! { field: { "$exists": false } })
+      Ok(doc! { field: Bson::Null })
     }
     Filter::IsNotNull(f) => {
       let field = filter_field(f);
-      Ok(doc! { field: { "$exists": true, "$ne": Bson::Null } })
+      Ok(doc! { field: { "$ne": Bson::Null } })
     }
     Filter::Like(f, pattern) => {
-      validate_regex_pattern(pattern)?;
       let field = filter_field(f);
-      Ok(doc! { field: { "$regex": pattern, "$options": "i" } })
+      Ok(doc! { field: { "$regex": like_to_regex(pattern), "$options": "i" } })
     }
     Filter::EndsWith(f, suffix) => {
       let escaped = regex_escape(suffix);

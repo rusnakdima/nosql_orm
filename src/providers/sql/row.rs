@@ -90,8 +90,8 @@ pub fn row_to_json_postgres(row: &tokio_postgres::Row) -> Value {
     let col_name = col.name();
     let col_type = col.type_();
     // SQL NULL must decode as JSON null, never panic. A non-Option `get`
-    // aborts the whole query on a single NULL cell (e.g. ZenithDB's notes
-    // table with nullable user_id / created_at / updated_at).
+    // aborts the whole query on a single NULL cell (a table with nullable
+    // user_id / created_at / updated_at columns triggers it).
     let json_val = match *col_type {
       Type::BOOL => row
         .get::<_, Option<bool>>(i)

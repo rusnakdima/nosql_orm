@@ -9,6 +9,11 @@ use futures::stream::{self, Stream, StreamExt};
 use serde_json::Value;
 use std::pin::Pin;
 
+// Absent-collection contract: a collection that does not exist yet reads as
+// empty (`find_by_id` → None, `find_many` → [], `count` → 0). A single-row
+// write against a missing row returns `NotFound` (or `false` for delete);
+// bulk `update_many`/`delete_many` return 0 where the provider can detect the
+// absence (the SQL backends surface their missing-table error instead).
 #[async_trait]
 pub trait Storage: Send + Sync + Clone + 'static {
   async fn insert(&self, collection: &str, doc: Value) -> OrmResult<Value>;
@@ -31,8 +36,14 @@ pub trait Storage: Send + Sync + Clone + 'static {
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool>;
 
+  // `None` matches every document in the collection on every provider
+  // (the SQL `DELETE` without `WHERE`), and the returned count is how many
+  // were removed. At the repository layer prefer `delete_all()` or an
+  // explicit filter: a `None` here is a wipe, not a no-op.
   async fn delete_many(&self, collection: &str, filter: Option<Filter>) -> OrmResult<usize>;
 
+  // `None` updates every document, the same match-all contract as
+  // `delete_many`.
   async fn update_many(
     &self,
     collection: &str,

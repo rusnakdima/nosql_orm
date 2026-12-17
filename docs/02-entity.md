@@ -150,14 +150,14 @@ Blanket impls exist for `Option<T>` and `Vec<T>` where `T: Validate`.
 Available derives: `Model`, `OrmEntity`, `Entity`, `ModelHelper`, `Validate`.
 
 `Model` and `OrmEntity` both generate `Entity` + `WithRelations` (empty).
-`OrmEntity` additionally derives `Serialize, Deserialize, Debug`. `Entity`
-generates only the trait impls (you keep your own derives).
+Every derive generates only the trait impls: you keep your own derives
+(`Serialize`, `Deserialize` and `Debug` are required by the `Entity` trait).
 
 ### Container attributes
 
 | Attribute | Form | Effect |
 |---|---|---|
-| `table_name` / `entity` | `#[table_name("users")]` or `#[table_name("users")]` | collection/table name |
+| `table_name` / `entity` | `#[table_name("users")]` or `#[entity("users")]` | collection/table name |
 | `id_field` | `#[id_field("user_id")]` | primary key field (default `id`) |
 | `soft_delete` | flag | sets `is_soft_deletable() = true` and implements `SoftDeletable` (requires a `deleted_at: Option<DateTime<Utc>>` field) |
 | `timestamp` | flag | implements `Timestamps` (requires `created_at`/`updated_at` fields) |
@@ -238,10 +238,10 @@ impl SqlColumnDef {
 }
 ```
 
-`SqlColumnType` variants: `Serial`, `BigSerial`, `Boolean`, `Integer`,
-`BigInteger`, `SmallInteger`, `Float`, `Double`, `Char(usize)`,
-`VarChar(usize)`, `Text`, `Date`, `Time`, `DateTime`, `Timestamp`, `Json`,
-`JsonB`, `Uuid`, `Array(Box<SqlColumnType>)`.
+`SqlColumnType` variants: `Integer`, `BigInt`, `SmallInt`, `Float`,
+`Double`, `Decimal(u8, u8)`, `Boolean`, `Char(u32)`, `VarChar(u32)`, `Text`,
+`MediumText`, `LongText`, `Date`, `DateTime`, `Timestamp`, `TimestampTz`,
+`Time`, `Binary`, `Blob`, `Json`, `JsonB`, `Uuid`, `Serial`, `BigSerial`.
 
 ---
 

@@ -289,6 +289,44 @@ mod postgres_integration_tests {
 
   #[ignore = "needs a running PostgreSQL — set POSTGRES_CONNECTION"]
   #[tokio::test]
+  async fn test_execute_raw_joins_the_active_transaction() -> OrmResult<()> {
+    let provider = match setup_provider().await {
+      Ok(p) => p,
+      Err(_) => return Ok(()),
+    };
+    provider
+      .execute_raw(
+        "CREATE TABLE IF NOT EXISTS raw_tx_probe (id TEXT PRIMARY KEY, name TEXT)",
+        vec![],
+      )
+      .await?;
+
+    let tx = provider.begin_transaction().await?;
+    provider
+      .execute_raw(
+        "INSERT INTO raw_tx_probe (id, name) VALUES ($1, $2)",
+        vec![serde_json::json!("1"), serde_json::json!("inside")],
+      )
+      .await?;
+    provider.rollback_transaction(tx).await?;
+
+    let result = provider
+      .execute_raw("SELECT COUNT(*) FROM raw_tx_probe", vec![])
+      .await?;
+    assert_eq!(
+      result.rows[0][0],
+      serde_json::json!(0),
+      "raw SQL inside a transaction must roll back with it"
+    );
+
+    provider
+      .execute_raw("DROP TABLE raw_tx_probe", vec![])
+      .await?;
+    Ok(())
+  }
+
+  #[ignore = "needs a running PostgreSQL — set POSTGRES_CONNECTION"]
+  #[tokio::test]
   async fn test_batch_operations() -> OrmResult<()> {
     let provider = match setup_provider().await {
       Ok(p) => p,

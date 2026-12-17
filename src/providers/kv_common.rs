@@ -3,9 +3,38 @@
 // These providers store each document under a key/prefix and filter/sort/
 // paginate in memory after the read, so the helpers are identical.
 
+use crate::error::{OrmError, OrmResult};
 use crate::query::Filter;
 use crate::utils::{compare_values, generate_id};
 use serde_json::Value;
+
+// One rule for collection names, shared by every file-backed provider: a
+// name is a single path component. Kept deliberately strict (no `/` even for
+// the tree provider, whose collections are directories) so a name can never
+// traverse outside the provider's base directory.
+pub fn validate_collection_name(name: &str) -> OrmResult<()> {
+  if name.is_empty() {
+    return Err(OrmError::InvalidInput(
+      "Collection name cannot be empty".to_string(),
+    ));
+  }
+  if name.len() > 255 {
+    return Err(OrmError::InvalidInput(
+      "Collection name exceeds maximum length of 255".to_string(),
+    ));
+  }
+  if name.contains("..") || name.contains('/') || name.contains('\\') {
+    return Err(OrmError::InvalidInput(
+      "Collection name contains invalid characters (path traversal)".to_string(),
+    ));
+  }
+  if name.starts_with('.') {
+    return Err(OrmError::InvalidInput(
+      "Collection name cannot start with a dot".to_string(),
+    ));
+  }
+  Ok(())
+}
 
 // Class-shaped seam for the shared in-memory document operations. The free
 // functions below stay as one-line wrappers so existing callers and public

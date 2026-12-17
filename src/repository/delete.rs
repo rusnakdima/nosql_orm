@@ -20,9 +20,15 @@ where
     let id_str = id.as_ref();
 
     let relations = E::relations();
+    let cascade = CascadeManager::new(self.provider.clone());
+
+    // A `Restrict` relation blocks the delete before anything is removed.
+    if relations.iter().any(|r| r.should_restrict()) {
+      cascade.check_restrict::<E>(id_str, &relations).await?;
+    }
+
     let has_cascade = relations.iter().any(|r| r.should_cascade_hard_delete());
     if has_cascade {
-      let cascade = CascadeManager::new(self.provider.clone());
       let mut deleted = HashSet::new();
       return cascade
         .hard_delete_cascade::<E>(id_str, &relations, &mut deleted)
@@ -74,11 +80,23 @@ where
     Ok(true)
   }
 
-  pub async fn restore(&self, id: impl AsRef<str>) -> OrmResult<bool> {
+  pub async fn restore(&self, id: impl AsRef<str>) -> OrmResult<bool>
+  where
+    E: WithRelations + SoftDeletable,
+  {
+    let id_str = id.as_ref();
+    let relations = E::relations();
+    if relations.iter().any(|r| r.should_cascade_soft_delete()) {
+      let cascade = CascadeManager::new(self.provider.clone());
+      let mut restored = HashSet::new();
+      return cascade
+        .restore_cascade::<E>(id_str, &relations, &mut restored)
+        .await;
+    }
     let patch = serde_json::json!({ "deleted_at": serde_json::Value::Null });
     self
       .provider
-      .patch(&Self::collection(), id.as_ref(), patch)
+      .patch(&Self::collection(), id_str, patch)
       .await?;
     Ok(true)
   }

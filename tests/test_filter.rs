@@ -131,7 +131,26 @@ fn test_filter_like_wildcard_both() {
 fn test_filter_is_null() {
   let filter = Filter::IsNull("email".to_string());
   assert!(filter.matches(&json!({"email": null})));
+  // SQL IS NULL is the cross-backend reference: a missing field is null too.
+  assert!(filter.matches(&json!({})));
+  assert!(filter.matches(&json!({"other": 1})));
   assert!(!filter.matches(&json!({"email": "user@example.com"})));
+}
+
+#[test]
+fn test_filter_eq_null_is_is_null() {
+  let filter = Filter::Eq("email".to_string(), json!(null));
+  assert!(filter.matches(&json!({"email": null})));
+  assert!(filter.matches(&json!({})));
+  assert!(!filter.matches(&json!({"email": "user@example.com"})));
+}
+
+#[test]
+fn test_filter_ne_null_is_is_not_null() {
+  let filter = Filter::Ne("email".to_string(), json!(null));
+  assert!(!filter.matches(&json!({"email": null})));
+  assert!(!filter.matches(&json!({})));
+  assert!(filter.matches(&json!({"email": "user@example.com"})));
 }
 
 #[test]
@@ -241,6 +260,28 @@ fn test_filter_like_single_char_wildcard() {
   assert!(filter.matches(&json!({"code": "ABC"})));
   assert!(filter.matches(&json!({"code": "AB"})));
   assert!(!filter.matches(&json!({"code": "BC"})));
+}
+
+#[test]
+fn test_filter_like_underscore_wildcard() {
+  // SQL LIKE: `_` is exactly one character, `%` any sequence.
+  let filter = Filter::Like("code".to_string(), "a_c%".to_string());
+  assert!(filter.matches(&json!({"code": "abc"})));
+  assert!(filter.matches(&json!({"code": "aXcdef"})));
+  assert!(!filter.matches(&json!({"code": "ac"})));
+  assert!(!filter.matches(&json!({"code": "abbc"})));
+
+  let exact_one = Filter::Like("code".to_string(), "a_c".to_string());
+  assert!(exact_one.matches(&json!({"code": "abc"})));
+  assert!(!exact_one.matches(&json!({"code": "abcd"})));
+}
+
+#[test]
+fn test_filter_like_has_no_regex_metacharacters() {
+  // A dot is a literal in SQL LIKE, not a regex "any character".
+  let filter = Filter::Like("name".to_string(), "a.b".to_string());
+  assert!(filter.matches(&json!({"name": "a.b"})));
+  assert!(!filter.matches(&json!({"name": "axb"})));
 }
 
 #[test]

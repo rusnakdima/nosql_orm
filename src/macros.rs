@@ -4,31 +4,31 @@ use serde_json::Value;
 #[macro_export]
 macro_rules! filter {
   ($field:expr, eq, $value:expr) => {
-    Filter::Eq($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Eq($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, ne, $value:expr) => {
-    Filter::Ne($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Ne($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, gt, $value:expr) => {
-    Filter::Gt($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Gt($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, gte, $value:expr) => {
-    Filter::Gte($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Gte($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, lt, $value:expr) => {
-    Filter::Lt($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Lt($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, lte, $value:expr) => {
-    Filter::Lte($field.to_string(), serde_json::json!($value))
+    $crate::query::Filter::Lte($field.to_string(), $crate::serde_json::json!($value))
   };
   ($field:expr, in, [$($values:expr),*]) => {
-    Filter::In(
+    $crate::query::Filter::In(
       $field.to_string(),
-      vec![$(serde_json::json!($values)),*]
+      vec![$($crate::serde_json::json!($values)),*]
     )
   };
   ($field:expr, like, $value:expr) => {
-    Filter::Like($field.to_string(), serde_json::json!($value).as_str().unwrap_or("").to_string())
+    $crate::query::Filter::Like($field.to_string(), $crate::serde_json::json!($value).as_str().unwrap_or("").to_string())
   };
 }
 
@@ -38,13 +38,13 @@ macro_rules! filters {
     {
       let mut conditions = Vec::new();
       $(
-        conditions.push(filter!($field, $op, $value));
+        conditions.push($crate::filter!($field, $op, $value));
       )*
       if conditions.len() == 1 {
         // The length was just checked, so the pop cannot fail.
         conditions.pop().expect("conditions has exactly one element") // ignore-unwrap: length checked above
       } else {
-        Filter::And(conditions)
+        $crate::query::Filter::And(conditions)
       }
     }
   };

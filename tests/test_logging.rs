@@ -289,10 +289,11 @@ async fn test_db_query_logger_log() {
 #[test]
 fn test_logging_mod_exports() {
   use nosql_orm::logging;
-  let _ = std::any::type_name::<logging::DbQueryLogger>();
+  let _ = std::any::type_name::<logging::DbQueryLogger<JsonProvider>>();
   let _ = std::any::type_name::<logging::FileQueryLogger<JsonProvider>>();
   let _ = std::any::type_name::<logging::QueryLogger<JsonProvider>>();
-  let _ = std::any::type_name::<logging::ProviderWrapper<JsonProvider, DbQueryLogger>>();
+  let _ =
+    std::any::type_name::<logging::ProviderWrapper<JsonProvider, DbQueryLogger<JsonProvider>>>();
 }
 
 async fn exercise_logging_strategy<S: LoggingStrategy>(logger: &S) {
@@ -319,4 +320,20 @@ async fn test_logging_strategy_clone() {
   let log_dir = tempfile::TempDir::new().unwrap();
   let logger = FileQueryLogger::new(Arc::new(provider), log_dir.path().to_path_buf());
   let _cloned = logger.clone();
+}
+
+#[tokio::test]
+async fn db_query_logger_keeps_retention_count_entries() {
+  let (provider, _tmp) = create_test_provider().await;
+  let logger = DbQueryLogger::new(provider.clone())
+    .with_max_logs(3)
+    .with_retention_count(2);
+
+  // The fourth entry exceeds max_logs: the oldest go, retention_count stays.
+  for i in 0..4 {
+    LoggingStrategy::log_complete(&logger, "FIND_MANY", "items", i, true).await;
+  }
+
+  let logs = provider.find_all("query_logs").await.unwrap();
+  assert_eq!(logs.len(), 2);
 }

@@ -1,7 +1,7 @@
-//! Demonstrates a TaskFlow-like data model with nosql_orm
+//! Demonstrates a todo-app data model with nosql_orm
 //! Shows Todo -> Task -> Subtask -> Comment relations with cascade delete
 //!
-//! Run: `cargo run --example taskflow_like`
+//! Run: `cargo run --example todo_like`
 
 use chrono::{DateTime, Utc};
 use nosql_orm::prelude::*;

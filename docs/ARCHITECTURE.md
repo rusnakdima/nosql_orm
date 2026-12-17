@@ -40,12 +40,14 @@ helper or [administrative type](../src/admin_types.rs).
 | `TransactionControl` | Begin, commit or roll back a transaction by ID; `transaction` handles the closure result. |
 | `SavepointControl` | Extend `TransactionControl` with named undo points inside an active transaction. |
 
-A provider implementing `Storage + SchemaIntrospection + AdminCommands`
-gets `StorageBackend` through a blanket implementation. The reverse adapter
-implements `Storage` for `Arc<dyn StorageBackend>`, so a runtime-selected
-backend works in the same repository. It does **not** expose a transaction
-handle. Use a concrete `P: Storage + TransactionControl` for repository
-transactions and `SavepointControl` for [savepoints](07-features/07v-transactions.md).
+A provider implementing `Storage + SchemaIntrospection + AdminCommands +
+TransactionControl` gets `StorageBackend` through a blanket implementation.
+The reverse adapter implements `Storage`, `SchemaIntrospection`,
+`AdminCommands` and `TransactionControl` for `Arc<dyn StorageBackend>`, so a
+runtime-selected backend works in the same repository, including collection
+administration and transactions (the backend must actually support them;
+the defaults are `NotSupported`). `SavepointControl` remains available only
+on a concrete provider for [savepoints](07-features/07v-transactions.md).
 
 `ProviderCapabilities::none()` is the default. A provider opts into supported
 operations with `with(Capability::…)`. A trait implementation alone is not

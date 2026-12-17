@@ -1,13 +1,117 @@
 use super::administration::{AdminCommands, SchemaIntrospection};
 use super::capabilities::{Capability, ProviderCapabilities};
 use super::storage::Storage;
-use crate::admin_types::{CollectionMeta, ConnectionHealth, IndexInfo, RawResult};
+use super::transactions::TransactionControl;
+use crate::admin_types::{
+  CollectionMeta, CollectionSchema, CollectionStats, ConnectionHealth, IndexInfo, RawResult,
+  TransactionId,
+};
 use crate::error::{OrmError, OrmResult};
 use crate::nosql_index::NosqlIndex;
 use crate::query::Filter;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::Arc;
+
+// Object-safe transaction handle handed out by a `StorageBackend`.
+//
+// `TransactionControl` itself is not object-safe (its `transaction` helper is
+// generic, and `Clone` is a supertrait), so the bridge speaks this narrower
+// trait instead.
+#[async_trait]
+pub trait TransactionBackend: Send + Sync {
+  async fn begin(&self) -> OrmResult<TransactionId>;
+  async fn commit(&self, id: TransactionId) -> OrmResult<()>;
+  async fn rollback(&self, id: TransactionId) -> OrmResult<()>;
+  async fn is_active(&self) -> OrmResult<bool>;
+}
+
+// Private adapter: the handle traits are implemented for a wrapper, not for
+// every provider, so bringing them into scope never makes a provider's own
+// `AdminCommands`/`TransactionControl` calls ambiguous.
+struct TransactionHandle<P>(P);
+
+#[async_trait]
+impl<P> TransactionBackend for TransactionHandle<P>
+where
+  P: TransactionControl,
+{
+  async fn begin(&self) -> OrmResult<TransactionId> {
+    TransactionControl::begin_transaction(&self.0).await
+  }
+
+  async fn commit(&self, id: TransactionId) -> OrmResult<()> {
+    TransactionControl::commit_transaction(&self.0, id).await
+  }
+
+  async fn rollback(&self, id: TransactionId) -> OrmResult<()> {
+    TransactionControl::rollback_transaction(&self.0, id).await
+  }
+
+  async fn is_active(&self) -> OrmResult<bool> {
+    TransactionControl::is_transaction_active(&self.0).await
+  }
+}
+
+// Object-safe administration handle handed out by a `StorageBackend`.
+// `AdminCommands` and `SchemaIntrospection` are not object-safe because
+// `Clone` is one of their supertraits.
+#[async_trait]
+pub trait AdminBackend: Send + Sync {
+  async fn execute_raw(&self, sql: &str, params: Vec<Value>) -> OrmResult<RawResult>;
+  async fn create_collection(&self, name: &str, schema: Option<CollectionSchema>) -> OrmResult<()>;
+  async fn drop_collection(&self, name: &str) -> OrmResult<()>;
+  async fn rename_collection(&self, old_name: &str, new_name: &str) -> OrmResult<()>;
+  async fn describe_collection(&self, collection: &str) -> OrmResult<CollectionSchema>;
+  async fn collection_stats(&self, collection: &str) -> OrmResult<CollectionStats>;
+  async fn database_name(&self) -> OrmResult<String>;
+  async fn server_version(&self) -> OrmResult<String>;
+  async fn health(&self) -> OrmResult<ConnectionHealth>;
+}
+
+struct AdminHandle<P>(P);
+
+#[async_trait]
+impl<P> AdminBackend for AdminHandle<P>
+where
+  P: AdminCommands + SchemaIntrospection,
+{
+  async fn execute_raw(&self, sql: &str, params: Vec<Value>) -> OrmResult<RawResult> {
+    AdminCommands::execute_raw(&self.0, sql, params).await
+  }
+
+  async fn create_collection(&self, name: &str, schema: Option<CollectionSchema>) -> OrmResult<()> {
+    AdminCommands::create_collection(&self.0, name, schema).await
+  }
+
+  async fn drop_collection(&self, name: &str) -> OrmResult<()> {
+    AdminCommands::drop_collection(&self.0, name).await
+  }
+
+  async fn rename_collection(&self, old_name: &str, new_name: &str) -> OrmResult<()> {
+    AdminCommands::rename_collection(&self.0, old_name, new_name).await
+  }
+
+  async fn describe_collection(&self, collection: &str) -> OrmResult<CollectionSchema> {
+    SchemaIntrospection::describe_collection(&self.0, collection).await
+  }
+
+  async fn collection_stats(&self, collection: &str) -> OrmResult<CollectionStats> {
+    SchemaIntrospection::get_collection_stats(&self.0, collection).await
+  }
+
+  async fn database_name(&self) -> OrmResult<String> {
+    SchemaIntrospection::get_database_name(&self.0).await
+  }
+
+  async fn server_version(&self) -> OrmResult<String> {
+    AdminCommands::get_server_version(&self.0).await
+  }
+
+  async fn health(&self) -> OrmResult<ConnectionHealth> {
+    AdminCommands::health_check_detailed(&self.0).await
+  }
+}
 
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
@@ -95,6 +199,19 @@ pub trait StorageBackend: Send + Sync {
     ))
   }
 
+  // Administration and transactions are reachable through the bridge, but
+  // they are not part of the Storage-shaped surface: each returns an
+  // object-safe handle (None when the backend does not provide it). Keeping
+  // them off the trait's method names avoids colliding with
+  // `TransactionControl` and `AdminCommands` on concrete providers.
+  fn transaction_backend(&self) -> Option<Arc<dyn TransactionBackend>> {
+    None
+  }
+
+  fn admin_backend(&self) -> Option<Arc<dyn AdminBackend>> {
+    None
+  }
+
   fn capabilities(&self) -> ProviderCapabilities {
     ProviderCapabilities::none()
   }
@@ -107,7 +224,7 @@ pub trait StorageBackend: Send + Sync {
 #[async_trait]
 impl<P> StorageBackend for P
 where
-  P: Storage + SchemaIntrospection + AdminCommands + Send + Sync + 'static,
+  P: Storage + SchemaIntrospection + AdminCommands + TransactionControl + Send + Sync + 'static,
 {
   async fn find_many(
     &self,
@@ -188,6 +305,14 @@ where
 
   async fn aggregate(&self, collection: &str, pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
     Storage::aggregate(self, collection, pipeline).await
+  }
+
+  fn transaction_backend(&self) -> Option<Arc<dyn TransactionBackend>> {
+    Some(Arc::new(TransactionHandle(self.clone())))
+  }
+
+  fn admin_backend(&self) -> Option<Arc<dyn AdminBackend>> {
+    Some(Arc::new(AdminHandle(self.clone())))
   }
 
   fn capabilities(&self) -> ProviderCapabilities {
@@ -273,5 +398,138 @@ impl Storage for Arc<dyn StorageBackend> {
 
   fn capabilities(&self) -> ProviderCapabilities {
     StorageBackend::capabilities(&**self)
+  }
+}
+
+// The bridge also carries the provider-side administration and transaction
+// traits, forwarding through the backend's handles. Without these a provider
+// reached through `connect_backend` advertised `Transactions` but could not
+// begin one, and collection administration was unreachable.
+#[async_trait]
+impl SchemaIntrospection for Arc<dyn StorageBackend> {
+  async fn list_collections(&self) -> OrmResult<Vec<CollectionMeta>> {
+    StorageBackend::list_collections(&**self).await
+  }
+
+  async fn describe_collection(&self, collection: &str) -> OrmResult<CollectionSchema> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.describe_collection(collection).await,
+      None => Err(OrmError::NotSupported(
+        "schema introspection is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn get_collection_stats(&self, collection: &str) -> OrmResult<CollectionStats> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.collection_stats(collection).await,
+      None => Err(OrmError::NotSupported(
+        "schema introspection is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn list_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
+    StorageBackend::list_indexes(&**self, collection).await
+  }
+
+  async fn get_database_name(&self) -> OrmResult<String> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.database_name().await,
+      None => Err(OrmError::NotSupported(
+        "schema introspection is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn list_databases(&self) -> OrmResult<Vec<String>> {
+    StorageBackend::list_databases(&**self).await
+  }
+}
+
+#[async_trait]
+impl AdminCommands for Arc<dyn StorageBackend> {
+  async fn execute_raw(&self, sql: &str, params: Vec<Value>) -> OrmResult<RawResult> {
+    StorageBackend::execute_raw(&**self, sql, params).await
+  }
+
+  async fn create_collection(&self, name: &str, schema: Option<CollectionSchema>) -> OrmResult<()> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.create_collection(name, schema).await,
+      None => Err(OrmError::NotSupported(
+        "collection administration is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn drop_collection(&self, name: &str) -> OrmResult<()> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.drop_collection(name).await,
+      None => Err(OrmError::NotSupported(
+        "collection administration is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn rename_collection(&self, old_name: &str, new_name: &str) -> OrmResult<()> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.rename_collection(old_name, new_name).await,
+      None => Err(OrmError::NotSupported(
+        "collection administration is not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn get_server_version(&self) -> OrmResult<String> {
+    match StorageBackend::admin_backend(&**self) {
+      Some(admin) => admin.server_version().await,
+      None => Ok(
+        StorageBackend::health(&**self)
+          .await?
+          .server_version
+          .unwrap_or_default(),
+      ),
+    }
+  }
+
+  async fn health_check_detailed(&self) -> OrmResult<ConnectionHealth> {
+    StorageBackend::health(&**self).await
+  }
+}
+
+#[async_trait]
+impl TransactionControl for Arc<dyn StorageBackend> {
+  async fn begin_transaction(&self) -> OrmResult<TransactionId> {
+    match StorageBackend::transaction_backend(&**self) {
+      Some(tx) => tx.begin().await,
+      None => Err(OrmError::NotSupported(
+        "transactions are not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
+    match StorageBackend::transaction_backend(&**self) {
+      Some(tx) => tx.commit(id).await,
+      None => Err(OrmError::NotSupported(
+        "transactions are not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
+    match StorageBackend::transaction_backend(&**self) {
+      Some(tx) => tx.rollback(id).await,
+      None => Err(OrmError::NotSupported(
+        "transactions are not supported by this backend".to_string(),
+      )),
+    }
+  }
+
+  async fn is_transaction_active(&self) -> OrmResult<bool> {
+    match StorageBackend::transaction_backend(&**self) {
+      Some(tx) => tx.is_active().await,
+      None => Ok(false),
+    }
   }
 }

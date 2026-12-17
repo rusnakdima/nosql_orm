@@ -4,11 +4,15 @@
 // every query, insert, update and delete. The tenant id is stored in a
 // `_tenant` field on each document.
 
-use crate::error::OrmResult;
+use crate::error::{OrmError, OrmResult};
 use crate::provider::Storage;
 use crate::query::Filter;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+
+// The discriminator stored on every document. Kept as `_tenant` (the name
+// already written to existing data); the docs use the same name.
+const TENANT_FIELD: &str = "_tenant";
 
 #[derive(Clone)]
 pub struct TenantStorage<P: Storage> {
@@ -30,13 +34,26 @@ impl<P: Storage> TenantStorage<P> {
 
   fn inject_tenant(&self, mut doc: Value) -> Value {
     if let Some(obj) = doc.as_object_mut() {
-      obj.insert("_tenant".to_string(), json!(self.tenant_id));
+      obj.insert(TENANT_FIELD.to_string(), json!(self.tenant_id));
     }
     doc
   }
 
   fn tenant_filter(&self) -> Filter {
-    Filter::Eq("_tenant".to_string(), json!(self.tenant_id))
+    Filter::Eq(TENANT_FIELD.to_string(), json!(self.tenant_id))
+  }
+
+  // Reads are filtered by tenant, but a write by id bypasses that filter, so
+  // every id-addressed write first checks the existing row's owner. A row
+  // that exists for another tenant is reported as NotFound, exactly like a
+  // row that does not exist.
+  async fn ensure_owned(&self, collection: &str, id: &str) -> OrmResult<()> {
+    if let Some(doc) = self.inner.find_by_id(collection, id).await? {
+      if doc.get(TENANT_FIELD).and_then(Value::as_str) != Some(&self.tenant_id) {
+        return Err(OrmError::NotFound(format!("{}/{}", collection, id)));
+      }
+    }
+    Ok(())
   }
 }
 
@@ -51,7 +68,7 @@ impl<P: Storage> Storage for TenantStorage<P> {
     let result = self.inner.find_by_id(collection, id).await?;
     // Verify tenant ownership
     if let Some(ref doc) = result {
-      if doc.get("_tenant").and_then(Value::as_str) != Some(&self.tenant_id) {
+      if doc.get(TENANT_FIELD).and_then(Value::as_str) != Some(&self.tenant_id) {
         return Ok(None);
       }
     }
@@ -78,18 +95,22 @@ impl<P: Storage> Storage for TenantStorage<P> {
   }
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value> {
+    self.ensure_owned(collection, id).await?;
     let doc = self.inject_tenant(doc);
     self.inner.update(collection, id, doc).await
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
+    self.ensure_owned(collection, id).await?;
+    // A patch cannot move the row to another tenant either.
+    let patch = self.inject_tenant(patch);
     self.inner.patch(collection, id, patch).await
   }
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
     // Verify tenant ownership before delete
     if let Some(doc) = self.inner.find_by_id(collection, id).await? {
-      if doc.get("_tenant").and_then(Value::as_str) != Some(&self.tenant_id) {
+      if doc.get(TENANT_FIELD).and_then(Value::as_str) != Some(&self.tenant_id) {
         return Ok(false);
       }
     }
@@ -114,6 +135,9 @@ impl<P: Storage> Storage for TenantStorage<P> {
       Some(f) => Filter::And(vec![self.tenant_filter(), f]),
       None => self.tenant_filter(),
     };
+    // The filter already scopes the rows; keep the discriminator pinned so an
+    // update cannot move them to another tenant.
+    let updates = self.inject_tenant(updates);
     self
       .inner
       .update_many(collection, Some(combined), updates)

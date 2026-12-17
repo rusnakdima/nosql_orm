@@ -439,6 +439,115 @@ async fn test_repository_find_many_with_projection() {
   assert_eq!(results.len(), 1);
   assert_eq!(results[0].name, "Alice");
   assert_eq!(results[0].age, 25);
+
+  // The projection applies to the raw path, where no entity
+  // deserialization needs the dropped fields.
+  let raw = repo.query().select(&["name"]).find_raw().await.unwrap();
+  assert_eq!(raw.len(), 1);
+  assert_eq!(raw[0].get("name").and_then(|v| v.as_str()), Some("Alice"));
+  assert!(raw[0].get("email").is_none());
+  assert!(raw[0].get("age").is_none());
+}
+
+#[tokio::test]
+async fn test_cursor_pagination_over_a_numeric_sort_field() {
+  use nosql_orm::query::OrderBy;
+
+  let (repo, _temp_dir) = create_test_repo().await;
+  for age in 0..25u32 {
+    repo
+      .insert(TestUser {
+        id: Some(format!("u{:02}", age)),
+        name: format!("user-{}", age),
+        email: format!("user{}@example.com", age),
+        age,
+      })
+      .await
+      .unwrap();
+  }
+
+  // Sorted by a numeric field that is not the id: string comparison would
+  // break the continuation ("10" < "9").
+  let mut cursor = None;
+  let mut seen = Vec::new();
+  let mut pages = 0;
+  loop {
+    let page = repo
+      .query()
+      .order_by(OrderBy::asc("age"))
+      .limit(10)
+      .find_with_cursor(cursor)
+      .await
+      .unwrap();
+    pages += 1;
+    assert!(page.data.len() <= 10);
+    seen.extend(page.data.iter().map(|u| u.age));
+    if !page.has_more {
+      assert!(page.next_cursor.is_none() || page.data.is_empty());
+      break;
+    }
+    assert!(
+      page.next_cursor.is_some(),
+      "has_more requires a next cursor"
+    );
+    cursor = page.next_cursor;
+    assert!(pages < 10, "pagination does not terminate");
+  }
+
+  assert_eq!(pages, 3);
+  assert_eq!(seen, (0..25).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn test_repository_id_generator_is_configurable() {
+  use nosql_orm::id::{AutoIncrementStrategy, IdGenerator};
+
+  let (repo, _temp_dir) = create_test_repo().await;
+  // The default is UUID v4; an app can plug its own strategy in.
+  let repo = repo.with_id_generator(IdGenerator::new(AutoIncrementStrategy::new()));
+
+  let first = repo
+    .insert(TestUser {
+      id: None,
+      name: "First".to_string(),
+      email: "first@example.com".to_string(),
+      age: 1,
+    })
+    .await
+    .unwrap();
+  let second = repo
+    .insert(TestUser {
+      id: None,
+      name: "Second".to_string(),
+      email: "second@example.com".to_string(),
+      age: 2,
+    })
+    .await
+    .unwrap();
+
+  assert_eq!(first.id.as_deref(), Some("1"));
+  assert_eq!(second.id.as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn test_relation_repository_does_not_require_soft_deletable() {
+  let (repo, _temp_dir) = create_test_repo().await;
+  repo
+    .insert(TestUser {
+      id: None,
+      name: "Alice".to_string(),
+      email: "alice@example.com".to_string(),
+      age: 25,
+    })
+    .await
+    .unwrap();
+
+  // TestUser is WithRelations but not SoftDeletable: relation loading must
+  // not require the soft-delete trait.
+  let relation_repo =
+    nosql_orm::repository::RelationRepository::<TestUser, _>::new(repo.provider().clone());
+  let all = relation_repo.find_all_with_relations(&[]).await.unwrap();
+  assert_eq!(all.len(), 1);
 }
 
 #[tokio::test]

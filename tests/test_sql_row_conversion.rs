@@ -2,14 +2,12 @@
 //! `nosql_orm/src/providers/sql/row.rs`.
 //!
 //! PostgreSQL: a NULL cell aborted `row_to_json_postgres` through a
-//! non-Option `get`; ZenithDB's `notes` table triggers it via
-//! `explorer.documents`.
+//! non-Option `get`; a table with nullable columns triggers it.
 //!
 //! MySQL: `row_to_json_mysql` probed every TEXT cell with `get::<i64>`,
 //! which panics inside mysql_common instead of returning `None`.
 //!
-//! Gated on `ZENITHDB_ALL_BACKENDS` because these need the live services
-//! used by `forge/tests/112_zenithdb_all_backends.rs`.
+//! Gated on `SQL_TEST_ALL_BACKENDS` because these need live servers.
 
 #![cfg(any(feature = "sql-postgres", feature = "sql-mysql"))]
 
@@ -17,25 +15,25 @@ use nosql_orm::prelude::AdminCommands;
 use serde_json::Value;
 
 fn all_backends_enabled() -> bool {
-  std::env::var("ZENITHDB_ALL_BACKENDS").as_deref() == Ok("1")
+  std::env::var("SQL_TEST_ALL_BACKENDS").as_deref() == Ok("1")
 }
 
 #[cfg(feature = "sql-postgres")]
 #[tokio::test]
 async fn postgres_row_to_json_preserves_sql_nulls() {
   if !all_backends_enabled() {
-    eprintln!("skipped: set ZENITHDB_ALL_BACKENDS=1 when PostgreSQL is running");
+    eprintln!("skipped: set SQL_TEST_ALL_BACKENDS=1 when PostgreSQL is running");
     return;
   }
 
-  let host = std::env::var("ZENITHDB_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-  let port: u16 = std::env::var("ZENITHDB_PG_PORT")
+  let host = std::env::var("SQL_TEST_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+  let port: u16 = std::env::var("SQL_TEST_PG_PORT")
     .ok()
     .and_then(|v| v.parse().ok())
     .unwrap_or(5432);
-  let db = std::env::var("ZENITHDB_PG_DB").unwrap_or_else(|_| "zenithdb_test".into());
-  let user = std::env::var("ZENITHDB_PG_USER").unwrap_or_else(|_| "zenith".into());
-  let pass = std::env::var("ZENITHDB_PG_PASS").unwrap_or_else(|_| "zenith".into());
+  let db = std::env::var("SQL_TEST_PG_DB").unwrap_or_else(|_| "nosql_orm_test".into());
+  let user = std::env::var("SQL_TEST_PG_USER").unwrap_or_else(|_| "test".into());
+  let pass = std::env::var("SQL_TEST_PG_PASS").unwrap_or_else(|_| "test".into());
   let url = format!("postgres://{user}:{pass}@{host}:{port}/{db}");
   let provider = match nosql_orm::providers::sql::PostgresProvider::connect(&url).await {
     Ok(p) => p,
@@ -119,18 +117,18 @@ async fn postgres_row_to_json_preserves_sql_nulls() {
 #[tokio::test]
 async fn mysql_row_to_json_handles_text_and_nulls() {
   if !all_backends_enabled() {
-    eprintln!("skipped: set ZENITHDB_ALL_BACKENDS=1 when MySQL is running");
+    eprintln!("skipped: set SQL_TEST_ALL_BACKENDS=1 when MySQL is running");
     return;
   }
 
-  let host = std::env::var("ZENITHDB_MYSQL_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-  let port: u16 = std::env::var("ZENITHDB_MYSQL_PORT")
+  let host = std::env::var("SQL_TEST_MYSQL_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+  let port: u16 = std::env::var("SQL_TEST_MYSQL_PORT")
     .ok()
     .and_then(|v| v.parse().ok())
     .unwrap_or(3306);
-  let db = std::env::var("ZENITHDB_MYSQL_DB").unwrap_or_else(|_| "zenithdb_test".into());
-  let user = std::env::var("ZENITHDB_MYSQL_USER").unwrap_or_else(|_| "zenith".into());
-  let pass = std::env::var("ZENITHDB_MYSQL_PASS").unwrap_or_else(|_| "zenith".into());
+  let db = std::env::var("SQL_TEST_MYSQL_DB").unwrap_or_else(|_| "nosql_orm_test".into());
+  let user = std::env::var("SQL_TEST_MYSQL_USER").unwrap_or_else(|_| "test".into());
+  let pass = std::env::var("SQL_TEST_MYSQL_PASS").unwrap_or_else(|_| "test".into());
   let url = format!("mysql://{user}:{pass}@{host}:{port}/{db}");
   let provider = match nosql_orm::providers::sql::MySqlProvider::connect(&url).await {
     Ok(p) => p,
