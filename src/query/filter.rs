@@ -27,6 +27,11 @@ pub enum Filter {
 impl Filter {
   pub fn matches(&self, doc: &Value) -> bool {
     match self {
+      // An unset filter value is no filter at all: a form control that was
+      // never filled leaves the field as the empty string, and matching only
+      // documents whose column is literally empty would hide every row.
+      Filter::Eq(_, Value::String(text)) if text.is_empty() => true,
+      Filter::Contains(_, sub) if sub.is_empty() => true,
       // Null semantics follow SQL, the cross-backend reference: a missing
       // field and an explicit null are both "null".
       Filter::Eq(field, val) if val.is_null() => get_field(doc, field).is_none_or(|v| v.is_null()),
@@ -47,7 +52,7 @@ impl Filter {
         .unwrap_or(false),
       Filter::Contains(field, sub) => get_field(doc, field)
         .and_then(|v| v.as_str())
-        .is_some_and(|s| s.to_lowercase().contains(&sub.to_lowercase())),
+        .is_some_and(|s| contains_token(s, sub)),
       Filter::StartsWith(field, prefix) => get_field(doc, field)
         .and_then(|v| v.as_str())
         .is_some_and(|s| s.to_lowercase().starts_with(&prefix.to_lowercase())),
@@ -261,6 +266,28 @@ where
   }
 }
 
+// Case-insensitive containment that respects token boundaries: the needle
+// matches only when it is not glued to a longer word on either side. A
+// hyphen/underscore stays inside a token, so "meta" does not match
+// "meta-llama" while it still matches "meta data" or "Meta.".
+fn contains_token(haystack: &str, needle: &str) -> bool {
+  if needle.is_empty() {
+    return true;
+  }
+  let hay: Vec<char> = haystack.to_lowercase().chars().collect();
+  let want: Vec<char> = needle.to_lowercase().chars().collect();
+  if want.len() > hay.len() {
+    return false;
+  }
+  let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+  (0..=hay.len() - want.len()).any(|start| {
+    let end = start + want.len();
+    hay[start..end] == want[..]
+      && (start == 0 || !is_word(hay[start - 1]) || !is_word(want[0]))
+      && (end == hay.len() || !is_word(hay[end]) || !is_word(want[want.len() - 1]))
+  })
+}
+
 // SQL LIKE: `%` matches any sequence, `_` matches exactly one character,
 // everything else is literal. Case-insensitive, matching `Contains` and the
 // other string filters. Iterative matcher that backtracks only to the last
@@ -329,3 +356,6 @@ fn compare(
     _ => false,
   }
 }
+
+#[cfg(test)]
+mod tests;
