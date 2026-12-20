@@ -13,6 +13,11 @@ categories = ["database", "data-structures"]
 name = "nosql_orm"
 path = "src/lib.rs"
 
+[[bin]]
+name = "forge-sync"
+path = "src/bin/forge_sync.rs"
+required-features = ["mongo"]
+
 [features]
 default = ["json"]
 json = []

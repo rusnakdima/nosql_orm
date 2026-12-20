@@ -26,6 +26,7 @@ capabilities. A module name is not necessarily a Cargo feature.
 - [Transactions and savepoints](07v-transactions.md) and [batch operations](07w-batch-operations.md)
 - [Change capture](07n-cdc.md), [in-process subscriptions](07p-subscription.md) and [offline sync](07y-offline-sync.md)
 - [Tenant isolation](07u-multi-tenancy.md) and [field encryption](07z-encryption.md)
+- [Multi-database routing](07aa-multi-db-routing.md) and [hub schema sync (`forge-sync`)](07ab-hub-sync.md)
 
 ## Driver notes
 
