@@ -12,6 +12,44 @@ pub trait IdStrategy: Send + Sync {
   }
 }
 
+/// The strategy name a configuration selects, resolved by
+/// [`crate::id::IdGenerator::from_name`]. Naming a strategy (instead of
+/// hardcoding one) lets a synced collection and a local collection pick
+/// different id sources from the same code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdStrategyKind {
+  Uuid,
+  AutoIncrement,
+  Nanoid,
+}
+
+impl IdStrategyKind {
+  /// Every nameable strategy, in the order error messages list them.
+  pub const ALL: [IdStrategyKind; 3] = [Self::Uuid, Self::AutoIncrement, Self::Nanoid];
+
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Uuid => "uuid",
+      Self::AutoIncrement => "auto_increment",
+      Self::Nanoid => "nanoid",
+    }
+  }
+
+  /// Case-insensitive; surrounding whitespace is ignored. `None` for an
+  /// unknown name, so the caller reports it against its own context.
+  pub fn from_name(name: &str) -> Option<Self> {
+    match name.trim().to_ascii_lowercase().as_str() {
+      "uuid" => Some(Self::Uuid),
+      "auto_increment" => Some(Self::AutoIncrement),
+      "nanoid" => Some(Self::Nanoid),
+      _ => None,
+    }
+  }
+}
+
+/// UUID v4: random, so two devices minting ids at the same moment never
+/// collide. This is the strategy synced collections must use; the default
+/// generator already does.
 pub struct UuidStrategy;
 
 #[async_trait]
@@ -21,6 +59,9 @@ impl IdStrategy for UuidStrategy {
   }
 }
 
+/// A per-process counter: compact and ordered, but only unique within one
+/// writer. Keep it for local-only collections; a synced collection needs a
+/// device-unique strategy such as [`UuidStrategy`].
 pub struct AutoIncrementStrategy {
   counter: std::sync::atomic::AtomicU64,
   prefix: Option<String>,

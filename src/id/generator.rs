@@ -1,4 +1,5 @@
-use super::strategy::IdStrategy;
+use super::strategy::{IdStrategy, IdStrategyKind};
+use crate::error::{OrmError, OrmResult};
 use std::sync::Arc;
 
 pub struct IdGenerator {
@@ -17,8 +18,44 @@ impl IdGenerator {
     Self::new(super::strategy::UuidStrategy)
   }
 
+  /// Device-unique ids (UUID v4) for collections that sync across devices.
+  /// This is also the default.
   pub fn with_uuid() -> Self {
     Self::new(super::strategy::UuidStrategy)
+  }
+
+  /// The historic local counter, kept for local-only collections.
+  pub fn with_auto_increment() -> Self {
+    Self::new(super::strategy::AutoIncrementStrategy::new())
+  }
+
+  /// Builds the strategy a name selects. The name comes from configuration
+  /// at runtime, so one binary serves both synced and local collections
+  /// without recompiling.
+  pub fn from_kind(kind: IdStrategyKind) -> Self {
+    match kind {
+      IdStrategyKind::Uuid => Self::with_uuid(),
+      IdStrategyKind::AutoIncrement => Self::with_auto_increment(),
+      IdStrategyKind::Nanoid => Self::new(super::strategy::NanoidStrategy::new(21)),
+    }
+  }
+
+  /// [`IdGenerator::from_kind`] for a string. An unknown name is an error
+  /// that lists the accepted ones - never a silent fallback, because a
+  /// mistyped strategy on a synced collection would mint colliding ids.
+  pub fn from_name(name: &str) -> OrmResult<Self> {
+    let kind = IdStrategyKind::from_name(name).ok_or_else(|| {
+      OrmError::InvalidInput(format!(
+        "unknown id strategy '{}'; expected one of: {}",
+        name.trim(),
+        IdStrategyKind::ALL
+          .iter()
+          .map(|kind| kind.as_str())
+          .collect::<Vec<_>>()
+          .join(", ")
+      ))
+    })?;
+    Ok(Self::from_kind(kind))
   }
 
   pub async fn generate(&self) -> crate::error::OrmResult<String> {
