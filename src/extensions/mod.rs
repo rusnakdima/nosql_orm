@@ -6,6 +6,7 @@
 
 pub mod cdc;
 pub mod encryption;
+pub mod routing;
 pub mod subscription;
 pub mod sync;
 pub mod tenant;
