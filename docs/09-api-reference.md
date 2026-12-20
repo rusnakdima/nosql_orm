@@ -107,6 +107,11 @@ imports and feature requirements.
   `search_with_analyzer(collection, fields, query, &analyzer)`)
 - `ChangeCaptureStorage` events flow into `SubscriptionManager` via
   `SubscribedStorage::poll_changes()`
+- `watch()` / `watch_polling()` / `WatchConfig` / `Watch` / `WatchMode` /
+  `ChangeFeed` / `DEFAULT_POLL_INTERVAL` / `DEFAULT_EVENT_BUFFER` — live feed
+  of one collection's changes on any provider (`nosql_orm::watch`): native
+  change streams where the backend has them (`Storage::open_change_feed`),
+  polling otherwise
 
 ---
 

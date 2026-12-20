@@ -2,6 +2,7 @@ use super::capabilities::{Capability, ProviderCapabilities};
 use crate::admin_types::IndexInfo;
 use crate::batch::BatchResult;
 use crate::error::{OrmError, OrmResult};
+use crate::events::watch::ChangeFeed;
 use crate::nosql_index::NosqlIndex;
 use crate::query::Filter;
 use async_trait::async_trait;
@@ -221,6 +222,15 @@ pub trait Storage: Send + Sync + Clone + 'static {
       result.absorb(chunk_result, chunk_index * batch_size);
     }
     Ok(result)
+  }
+
+  // Open a provider-native change feed for a collection: the ongoing
+  // insert/update/delete events of one collection, as they happen. `Ok(None)`
+  // means this provider or its deployment cannot stream changes (a standalone
+  // MongoDB, a file store); callers then poll instead - `events::watch` makes
+  // that choice for them. The default is no stream.
+  async fn open_change_feed(&self, _collection: &str) -> OrmResult<Option<ChangeFeed>> {
+    Ok(None)
   }
 
   fn capabilities(&self) -> ProviderCapabilities {

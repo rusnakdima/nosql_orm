@@ -478,6 +478,13 @@ impl Storage for MongoProvider {
     }
     Ok(count)
   }
+
+  async fn open_change_feed(
+    &self,
+    collection: &str,
+  ) -> OrmResult<Option<crate::events::watch::ChangeFeed>> {
+    crate::providers::mongo::watch::open_change_feed(&self.db, collection).await
+  }
 }
 
 #[async_trait]

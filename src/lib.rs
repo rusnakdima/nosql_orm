@@ -120,6 +120,10 @@ pub use constraints::{
 };
 #[cfg(feature = "embedded")]
 pub use embedded::{EmbedExt, Embedded, EmbeddedMeta, Embedder};
+pub use events::watch::{
+  watch, watch_polling, ChangeFeed, Watch, WatchConfig, WatchMode, DEFAULT_EVENT_BUFFER,
+  DEFAULT_POLL_INTERVAL,
+};
 pub use events::{EntityEventListener, EntityEvents, Event, EventType};
 #[cfg(feature = "inheritance")]
 pub use inheritance::{Discriminator, DiscriminatorValue, Inheritance, InheritanceType};

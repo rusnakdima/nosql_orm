@@ -7,6 +7,7 @@ use crate::admin_types::{
   TransactionId,
 };
 use crate::error::{OrmError, OrmResult};
+use crate::events::watch::ChangeFeed;
 use crate::nosql_index::NosqlIndex;
 use crate::query::Filter;
 use async_trait::async_trait;
@@ -212,6 +213,13 @@ pub trait StorageBackend: Send + Sync {
     None
   }
 
+  // As `Storage::open_change_feed`: the bridge forwards the provider's native
+  // change feed, so a watch through `Arc<dyn StorageBackend>` keeps the same
+  // guarantee as one on the concrete provider.
+  async fn open_change_feed(&self, _collection: &str) -> OrmResult<Option<ChangeFeed>> {
+    Ok(None)
+  }
+
   fn capabilities(&self) -> ProviderCapabilities {
     ProviderCapabilities::none()
   }
@@ -311,6 +319,10 @@ where
     Some(Arc::new(TransactionHandle(self.clone())))
   }
 
+  async fn open_change_feed(&self, collection: &str) -> OrmResult<Option<ChangeFeed>> {
+    Storage::open_change_feed(self, collection).await
+  }
+
   fn admin_backend(&self) -> Option<Arc<dyn AdminBackend>> {
     Some(Arc::new(AdminHandle(self.clone())))
   }
@@ -394,6 +406,10 @@ impl Storage for Arc<dyn StorageBackend> {
     StorageBackend::health(&**self)
       .await
       .map(|health| health.healthy)
+  }
+
+  async fn open_change_feed(&self, collection: &str) -> OrmResult<Option<ChangeFeed>> {
+    StorageBackend::open_change_feed(&**self, collection).await
   }
 
   fn capabilities(&self) -> ProviderCapabilities {
