@@ -29,25 +29,21 @@ fn eq_with_a_value_still_matches_exactly() {
   assert!(!filter.matches(&json!({})));
 }
 
-// Containment respects token boundaries: a needle inside a longer token
-// (hyphen and underscore are token characters) is not a match.
+// Containment is a literal, case-insensitive substring - the same meaning as
+// the Mongo and SQL providers give `Contains`.
 #[test]
-fn contains_does_not_match_inside_a_longer_token() {
+fn contains_matches_a_case_insensitive_substring() {
   let filter = parse(json!({"name": {"$contains": "meta"}}));
-  assert!(
-    !filter.matches(&json!({"name": "meta-llama"})),
-    "a hyphenated identifier is one token"
-  );
-  assert!(!filter.matches(&json!({"name": "metadata"})));
-  assert!(!filter.matches(&json!({"name": "my_meta_store"})));
+  assert!(filter.matches(&json!({"name": "meta-llama"})));
+  assert!(filter.matches(&json!({"name": "metadata"})));
+  assert!(filter.matches(&json!({"name": "my_meta_store"})));
   assert!(filter.matches(&json!({"name": "meta"})));
   assert!(filter.matches(&json!({"name": "Meta"})), "case-insensitive");
   assert!(filter.matches(&json!({"name": "meta data"})));
-  assert!(
-    filter.matches(&json!({"name": "the meta."})),
-    "punctuation ends a token"
-  );
+  assert!(filter.matches(&json!({"name": "the meta."})));
   assert!(filter.matches(&json!({"name": "a/meta/b"})));
+  assert!(!filter.matches(&json!({"name": "data"})));
+  assert!(!filter.matches(&json!({})));
 }
 
 #[test]
