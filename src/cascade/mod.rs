@@ -3,10 +3,17 @@ use crate::error::{OrmError, OrmResult};
 use crate::provider::Storage;
 use crate::relations::{RelationDef, WithRelations};
 
+pub mod generic;
 pub mod hard_delete;
 pub mod helpers;
 pub mod restore;
 pub mod soft_delete;
+pub mod spec;
+
+#[cfg(test)]
+mod tests;
+
+pub use spec::CascadeSpec;
 
 pub struct CascadeManager<P: Storage> {
   provider: P,

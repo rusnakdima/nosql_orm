@@ -113,7 +113,7 @@ pub use aggregation::{
   Aggregation, AggregationPipeline, GroupStage, LimitStage, MatchStage, ProjectStage, SkipStage,
   SortStage, Stage,
 };
-pub use cascade::CascadeManager;
+pub use cascade::{CascadeManager, CascadeSpec};
 pub use constraints::{
   CheckConstraintDef, ColumnConstraint, ColumnDef, ColumnType, IndexDef, IndexType,
   UniqueConstraintDef,

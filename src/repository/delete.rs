@@ -1,4 +1,4 @@
-use crate::cascade::CascadeManager;
+use crate::cascade::{CascadeManager, CascadeSpec};
 use crate::entity::Entity;
 use crate::error::{OrmError, OrmResult};
 use crate::provider::Storage;
@@ -44,6 +44,53 @@ where
     }
 
     self.provider.delete(&Self::collection(), id_str).await
+  }
+
+  /// [`Repository::delete`] plus a caller-supplied relation cascade: before
+  /// the row is removed, each spec deletes the rows of its collection whose
+  /// field equals this row's id. The specs come from the payload at runtime,
+  /// so a new cascade needs data, not a new chain.
+  ///
+  /// A missing row answers `false` and touches nothing. Related rows go
+  /// first: a failure leaves the row in place and the call can be retried,
+  /// where the reverse order would leave orphans. There is no
+  /// cross-collection transaction, so a failure after some entries ran
+  /// removes only those.
+  pub async fn delete_with_cascade(
+    &self,
+    id: impl AsRef<str>,
+    cascade: &[CascadeSpec],
+  ) -> OrmResult<bool>
+  where
+    E: WithRelations,
+  {
+    let id_str = id.as_ref();
+    if cascade.is_empty() {
+      return self.delete(id_str).await;
+    }
+
+    // Related rows are only removed for a row that actually exists.
+    if self
+      .provider
+      .find_by_id(&Self::collection(), id_str)
+      .await?
+      .is_none()
+    {
+      return Ok(false);
+    }
+
+    let relations = E::relations();
+    let manager = CascadeManager::new(self.provider.clone());
+
+    // `delete` checks this too, but only after the generic cascade ran; a
+    // blocked delete must not remove related rows first.
+    if relations.iter().any(|r| r.should_restrict()) {
+      manager.check_restrict::<E>(id_str, &relations).await?;
+    }
+
+    manager.delete_related(id_str, cascade).await?;
+
+    self.delete(id_str).await
   }
 
   pub async fn remove(&self, entity: &E) -> OrmResult<bool>

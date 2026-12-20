@@ -578,3 +578,72 @@ impl Validate for TestUser {
     Ok(())
   }
 }
+
+#[tokio::test]
+async fn test_delete_with_cascade_removes_related_rows() {
+  use nosql_orm::cascade::CascadeSpec;
+  use nosql_orm::provider::Storage;
+
+  let (repo, _temp_dir) = create_test_repo().await;
+  let user = repo
+    .insert(TestUser {
+      id: None,
+      name: "Alice".to_string(),
+      email: "alice@example.com".to_string(),
+      age: 25,
+    })
+    .await
+    .unwrap();
+  let id = user.id.clone().unwrap();
+
+  for post in ["p1", "p2"] {
+    repo
+      .provider()
+      .insert("posts", serde_json::json!({ "id": post, "author_id": id }))
+      .await
+      .unwrap();
+  }
+  repo
+    .provider()
+    .insert(
+      "posts",
+      serde_json::json!({ "id": "p3", "author_id": "someone-else" }),
+    )
+    .await
+    .unwrap();
+
+  let cascade = CascadeSpec::parse(&serde_json::json!([
+    { "collection": "posts", "field": "author_id" }
+  ]))
+  .unwrap();
+
+  assert!(repo.delete_with_cascade(&id, &cascade).await.unwrap());
+  assert!(repo.find_by_id(&id).await.unwrap().is_none());
+
+  let remaining = repo.provider().find_all("posts").await.unwrap();
+  assert_eq!(remaining.len(), 1);
+  assert_eq!(remaining[0]["id"], serde_json::json!("p3"));
+}
+
+#[tokio::test]
+async fn test_delete_with_cascade_leaves_related_rows_when_parent_is_missing() {
+  use nosql_orm::cascade::CascadeSpec;
+  use nosql_orm::provider::Storage;
+
+  let (repo, _temp_dir) = create_test_repo().await;
+  repo
+    .provider()
+    .insert(
+      "posts",
+      serde_json::json!({ "id": "p1", "author_id": "ghost" }),
+    )
+    .await
+    .unwrap();
+
+  let cascade =
+    CascadeSpec::parse(&serde_json::json!([{ "collection": "posts", "field": "author_id" }]))
+      .unwrap();
+
+  assert!(!repo.delete_with_cascade("ghost", &cascade).await.unwrap());
+  assert_eq!(repo.provider().count("posts", None).await.unwrap(), 1);
+}
