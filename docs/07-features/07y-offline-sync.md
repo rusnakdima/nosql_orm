@@ -1,15 +1,72 @@
 # Offline-first sync
 
-> Status: **implemented (core)** — `SyncEngine<L, R>` ships in 0.10.0.
-> Persistent queues, custom merge strategies and selective sync are
-> **coming soon**.
+> Status: **implemented** - `SyncEngine<L, R>` and the durable
+> `SyncStorage<L, R>` ship in 0.10.0. Selective sync is **coming soon**.
 
-Queue writes while offline and sync when connectivity returns, with
-automatic retry. Powers Forge apps that work without a network.
+Work while the network is gone and reconcile when it returns, with automatic
+retry. Powers Forge apps that work without a network.
 
 ---
 
-## Implemented API
+## Durable wrapper: `SyncStorage`
+
+`SyncStorage` composes a local store with an optional remote behind one
+`Storage` implementation, so a repository, handler or app cannot tell it
+apart from a single provider. Every read and write is answered by the local
+store; the remote is reached only by the drain and the pull.
+
+```rust
+use nosql_orm::sync::{SyncConfig, SyncStorage};
+
+let config = SyncConfig::from_json(&serde_json::json!({
+  "outbox_collection": "__sync_outbox",   // default
+  "timestamp_field": "updated_at",        // default
+  "tombstone_marker": "__tombstone",       // default
+  "drain_batch_size": 100,                 // default
+  "conflict_resolution": "latest_wins",    // default
+  "stamp_writes": true                    // default
+}))?;
+
+let storage = SyncStorage::with_config(local, remote, config)?;
+
+storage.insert("tasks", doc).await?;   // local first, queued, drained if online
+storage.pull("tasks").await?;          // remote changes applied locally
+storage.drain().await?;               // push whatever is queued
+storage.pending_count().await?;        // writes still owed to the remote
+```
+
+`SyncStorage::local_only(local)` builds the same type with no remote: the
+wrapper is then the local store, nothing is queued and the remote is never
+called. `SyncStorage::from_json(local, remote, &value)` selects the shape at
+runtime from configuration.
+
+### Behavior
+
+- **Writes** go to the local store first, then to a durable outbox kept
+  *inside* that store (the configured outbox collection), then are drained to
+  the remote when it is reachable. An unreachable remote never fails a write;
+  the entry stays queued, and a restart of the wrapper loses nothing.
+- **Drain** pushes queued upserts through `ProviderSync` and deletes queued
+  removals. A remote failure stops the round, is reported in
+  `DrainReport.failed`, and leaves the entries queued.
+- **Pull** applies remote documents locally with last-write-wins by the
+  configured timestamp field. `ConflictResolution` selects the policy:
+  `LatestWins` (default), `PreferSource` (local always wins) or `PreferTarget`
+  (remote always wins).
+- **Tombstones.** A local deletion leaves a tombstone in the outbox. A remote
+  copy that is not newer than the tombstone can never resurrect the row, even
+  after the deletion was pushed. A genuinely newer remote write resolves the
+  tombstone and wins.
+- Writes that carry no timestamp are stamped with the current time
+  (`stamp_writes`, default on) so copies can be ordered; a caller-supplied
+  timestamp is kept.
+
+Last-write-wins compares record timestamps, so it assumes reasonably
+synchronized clocks across writers. The wrapper knows no app's collections or
+backend names: both stores are injected and every name comes from
+`SyncConfig`.
+
+## Explicit queue: `SyncEngine`
 
 ```rust
 use nosql_orm::sync::{SyncEngine, SyncOp};
@@ -29,17 +86,15 @@ sync.pending_count();              // entries still queued
   `Failed(String)`; `SyncEntry` carries collection, op, doc and status.
 - `sync()` applies each entry to the remote. Failures are **re-queued** so
   nothing is lost; only successes are counted in the returned `usize`.
-- `SyncEngine<L: Storage, R: Storage>` works over any two providers — e.g.
-  JSON local ↔ MongoDB remote.
+- `SyncEngine<L: Storage, R: Storage>` works over any two providers - e.g.
+  JSON local <-> MongoDB remote. Its queue is in memory; use `SyncStorage`
+  when the queue must survive a restart.
 
 ## Coming soon
 
-- Write-ahead queue persisted locally (today the queue is in memory).
-- Conflict-resolution strategies (last-write-wins, merge, custom) — the
-  `Conflict(String)` status exists but no resolver runs yet.
 - Sync status events and selective sync (per-collection, per-tenant).
 
 ## See also
 
-- [07n-cdc.md](07n-cdc.md) — change data capture (event source)
-- [07u-multi-tenancy.md](07u-multi-tenancy.md) — multi-tenancy
+- [07n-cdc.md](07n-cdc.md) - change data capture (event source)
+- [07u-multi-tenancy.md](07u-multi-tenancy.md) - multi-tenancy

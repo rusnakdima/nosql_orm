@@ -41,6 +41,21 @@ pub fn short_id() -> String {
   Uuid::new_v4().to_string().replace('-', "")[..8].to_string()
 }
 
+// Order two record timestamps. RFC3339 strings are compared as instants (their
+// offsets and fractional digits may differ), everything else falls back to the
+// plain value ordering.
+pub fn compare_timestamps(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
+  if let (Some(Value::String(a)), Some(Value::String(b))) = (a, b) {
+    if let (Ok(a), Ok(b)) = (
+      chrono::DateTime::parse_from_rfc3339(a),
+      chrono::DateTime::parse_from_rfc3339(b),
+    ) {
+      return a.cmp(&b);
+    }
+  }
+  compare_values(a, b)
+}
+
 pub fn compare_values(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
   use std::cmp::Ordering;
   match (a, b) {

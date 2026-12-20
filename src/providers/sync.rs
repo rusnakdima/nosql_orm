@@ -1,12 +1,26 @@
 use crate::error::OrmResult;
 use crate::provider::Storage;
 use serde_json::Value;
+use std::cmp::Ordering;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictResolution {
   PreferSource,
   PreferTarget,
   LatestWins,
+}
+
+impl ConflictResolution {
+  // Whether the source copy wins a conflict between two record timestamps.
+  // `LatestWins` keeps the source on a tie, so the decision is deterministic:
+  // the copy being pushed is never silently dropped without a newer target.
+  pub fn source_wins(self, source_ts: Option<&Value>, target_ts: Option<&Value>) -> bool {
+    match self {
+      Self::PreferSource => true,
+      Self::PreferTarget => false,
+      Self::LatestWins => crate::utils::compare_timestamps(source_ts, target_ts) != Ordering::Less,
+    }
+  }
 }
 
 #[derive(Debug, Clone)]

@@ -50,7 +50,7 @@ pub use pgvector::PgVectorProvider;
 pub use redis_tx::RedisTxStorage;
 pub use routing::{MirrorPolicy, RoutingConfig, RoutingStorage};
 pub use subscription::{SubscribedStorage, Subscription, SubscriptionFilter, SubscriptionManager};
-pub use sync::SyncEngine;
+pub use sync::{DrainReport, PullReport, SyncConfig, SyncEngine, SyncStorage};
 pub use tenant::TenantStorage;
 pub use vector_search::{DistanceMetric, VectorSearchStorage};
 

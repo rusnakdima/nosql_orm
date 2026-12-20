@@ -62,4 +62,6 @@ collection names at runtime, and `RoutingStorage` hardcodes none of them.
 
 - [FallbackProvider](../../src/providers/fallback.rs) - read fallback, a
   different contract: it tries backends in order instead of routing.
-- [Offline sync](07y-offline-sync.md) - queueing writes, not copying them.
+- [Offline sync](07y-offline-sync.md) - a durable write queue and a pull, a
+  different contract: it reconciles two stores over time instead of copying
+  one write.

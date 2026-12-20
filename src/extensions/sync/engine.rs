@@ -1,7 +1,9 @@
-// Offline-first sync: queue writes while offline, sync when connected.
+// The explicit enqueue API: queue writes while offline, sync when connected.
 //
 // Wraps a local and remote Storage. Writes go to local immediately and are
-// queued for sync. `sync()` drains the queue and applies to remote.
+// queued for sync. `sync()` drains the queue and applies to remote. This
+// queue is in memory; `SyncStorage` in the sibling module is the durable
+// `Storage` wrapper.
 
 use crate::error::{OrmError, OrmResult};
 use crate::provider::Storage;

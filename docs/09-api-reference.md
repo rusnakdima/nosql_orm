@@ -91,8 +91,9 @@ imports and feature requirements.
   `SubscribedStorage<P>` — in-process subscriptions
   (`nosql_orm::subscription`)
 - `TenantStorage<P>` — multi-tenancy (`nosql_orm::tenant`)
-- `SyncEngine<L, R>` / `SyncOp` / `SyncEntry` / `SyncStatus` — offline sync
-  (`nosql_orm::sync`)
+- `SyncEngine<L, R>` / `SyncOp` / `SyncEntry` / `SyncStatus` and the durable
+  `SyncStorage<L, R>` / `SyncConfig` / `DrainReport` / `PullReport` - offline
+  sync (`nosql_orm::sync`)
 - `EncryptedStorage<P>` / `KeyProvider` / `StaticKeyProvider` — encryption
   at rest (`nosql_orm::encryption`)
 - `VectorSearchStorage<P>` / `DistanceMetric` — vector search

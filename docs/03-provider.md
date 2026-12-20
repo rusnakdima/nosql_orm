@@ -145,6 +145,6 @@ the secondary on a primary error, timeout or empty result. Its methods are
 `find_with_fallback` and `find_all_with_fallback`; it does not mirror writes.
 [`ProviderSync`](../src/providers/sync.rs) copies an entity or filtered
 collection between stores. For queued offline writes use
-[SyncEngine](07-features/07y-offline-sync.md).
+[`SyncEngine` or `SyncStorage`](07-features/07y-offline-sync.md).
 
 Next: [repository operations](04-repository.md).
