@@ -25,11 +25,12 @@ pub mod structure;
 pub mod validators;
 
 pub mod extensions;
+pub mod hub_sync;
 pub mod macros;
 pub mod transactions;
 
 // Compatibility: the pre-grouping module paths stay valid.
-pub use extensions::{cdc, encryption, subscription, sync, tenant, vector_search};
+pub use extensions::{cdc, encryption, routing, subscription, sync, tenant, vector_search};
 pub use transactions::{mongo_tx, redis_tx, write_buffer};
 
 mod foundation;
@@ -47,6 +48,7 @@ pub use mongo_tx::MongoTxStorage;
 #[cfg(feature = "pgvector")]
 pub use pgvector::PgVectorProvider;
 pub use redis_tx::RedisTxStorage;
+pub use routing::{MirrorPolicy, RoutingConfig, RoutingStorage};
 pub use subscription::{SubscribedStorage, Subscription, SubscriptionFilter, SubscriptionManager};
 pub use sync::SyncEngine;
 pub use tenant::TenantStorage;
