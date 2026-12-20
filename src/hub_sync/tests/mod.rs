@@ -13,6 +13,10 @@ use crate::providers::json::JsonProvider;
 use serde_json::{json, Value};
 use tempfile::tempdir;
 
+// The live-Mongo proof needs the mongo provider; the rest runs on JSON.
+#[cfg(feature = "mongo")]
+mod mongo;
+
 async fn provider(dir: &tempfile::TempDir) -> JsonProvider {
   JsonProvider::new(dir.path()).await.expect("json provider")
 }
