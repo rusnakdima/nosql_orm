@@ -113,9 +113,10 @@ impl<B: Storage> RoutingStorage<B> {
         "no backend routed for collection '{collection}' and no default target configured"
       ))
     })?;
-    let backend = self.backends.get(name).ok_or_else(|| {
-      OrmError::Validation(format!("routing backend '{name}' is not registered"))
-    })?;
+    let backend = self
+      .backends
+      .get(name)
+      .ok_or_else(|| OrmError::Validation(format!("routing backend '{name}' is not registered")))?;
     Ok((name, backend))
   }
 
@@ -184,7 +185,11 @@ impl<B: Storage> Storage for RoutingStorage<B> {
   }
 
   async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>> {
-    self.target_for(collection)?.1.find_by_id(collection, id).await
+    self
+      .target_for(collection)?
+      .1
+      .find_by_id(collection, id)
+      .await
   }
 
   async fn find_many(
@@ -258,7 +263,10 @@ impl<B: Storage> Storage for RoutingStorage<B> {
       .update_many(collection, filter.clone(), updates.clone())
       .await?;
     for (name, mirror) in self.mirror_targets(target) {
-      if let Err(error) = mirror.update_many(collection, filter.clone(), updates.clone()).await {
+      if let Err(error) = mirror
+        .update_many(collection, filter.clone(), updates.clone())
+        .await
+      {
         self.mirror_failure(name, collection, error)?;
       }
     }
@@ -266,7 +274,11 @@ impl<B: Storage> Storage for RoutingStorage<B> {
   }
 
   async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64> {
-    self.target_for(collection)?.1.count(collection, filter).await
+    self
+      .target_for(collection)?
+      .1
+      .count(collection, filter)
+      .await
   }
 
   async fn aggregate(&self, collection: &str, pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
@@ -300,7 +312,11 @@ impl<B: Storage> Storage for RoutingStorage<B> {
   }
 
   async fn list_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
-    self.target_for(collection)?.1.list_indexes(collection).await
+    self
+      .target_for(collection)?
+      .1
+      .list_indexes(collection)
+      .await
   }
 
   async fn health_check(&self) -> OrmResult<bool> {

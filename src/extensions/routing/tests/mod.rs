@@ -249,16 +249,21 @@ async fn mirrors_receive_inserts_updates_and_deletes() {
     json_of(&router, "secondary")
       .find_by_id("tasks", "t1")
       .await
-      .expect("read mirror").expect("mirror doc")["title"],
+      .expect("read mirror")
+      .expect("mirror doc")["title"],
     json!("second")
   );
 
-  router.patch("tasks", "t1", json!({"title": "third"})).await.expect("patch");
+  router
+    .patch("tasks", "t1", json!({"title": "third"}))
+    .await
+    .expect("patch");
   assert_eq!(
     json_of(&router, "secondary")
       .find_by_id("tasks", "t1")
       .await
-      .expect("read mirror").expect("mirror doc")["title"],
+      .expect("read mirror")
+      .expect("mirror doc")["title"],
     json!("third")
   );
 
@@ -293,7 +298,8 @@ async fn a_mirror_that_drifted_is_healed_by_the_next_write() {
     json_of(&router, "secondary")
       .find_by_id("tasks", "t1")
       .await
-      .expect("read mirror").expect("mirror doc")["title"],
+      .expect("read mirror")
+      .expect("mirror doc")["title"],
     json!("fresh")
   );
 }
@@ -372,11 +378,7 @@ async fn bulk_writes_are_mirrored() {
     .expect("insert t2");
 
   let updated = router
-    .update_many(
-      "tasks",
-      None,
-      json!({"done": true}),
-    )
+    .update_many("tasks", None, json!({"done": true}))
     .await
     .expect("update_many");
   assert_eq!(updated, 2);
@@ -388,7 +390,10 @@ async fn bulk_writes_are_mirrored() {
     2
   );
 
-  let removed = router.delete_many("tasks", None).await.expect("delete_many");
+  let removed = router
+    .delete_many("tasks", None)
+    .await
+    .expect("delete_many");
   assert_eq!(removed, 2);
   assert_eq!(
     json_of(&router, "secondary")
@@ -401,10 +406,8 @@ async fn bulk_writes_are_mirrored() {
 
 #[tokio::test]
 async fn an_unrouted_collection_without_a_default_is_an_error() {
-  let (router, _primary_dir, _secondary_dir) = route_to_two_json_backends(
-    RoutingConfig::new().route("tasks", "primary"),
-  )
-  .await;
+  let (router, _primary_dir, _secondary_dir) =
+    route_to_two_json_backends(RoutingConfig::new().route("tasks", "primary")).await;
 
   let error = router
     .find_many("notes", None, None, None, None, true)

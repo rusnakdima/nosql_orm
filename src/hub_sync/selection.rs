@@ -44,10 +44,7 @@ impl Selection {
       Value::String(channel.to_string()),
     )];
     if let Self::App(app) = self {
-      terms.push(Filter::Eq(
-        "app_id".to_string(),
-        Value::String(app.clone()),
-      ));
+      terms.push(Filter::Eq("app_id".to_string(), Value::String(app.clone())));
     }
     Filter::And(terms)
   }

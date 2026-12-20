@@ -48,7 +48,11 @@ impl HubEnv {
     let text = std::fs::read_to_string(path).map_err(|error| {
       OrmError::Io(std::io::Error::new(
         error.kind(),
-        format!("cannot read env file '{}': {}", path.display(), error.kind()),
+        format!(
+          "cannot read env file '{}': {}",
+          path.display(),
+          error.kind()
+        ),
       ))
     })?;
     Self::parse(&text)
@@ -124,7 +128,10 @@ fn parse_env_line(line: &str) -> Option<(String, String)> {
   if key.is_empty() {
     return None;
   }
-  Some((key.to_string(), strip_matching_quotes(value.trim()).to_string()))
+  Some((
+    key.to_string(),
+    strip_matching_quotes(value.trim()).to_string(),
+  ))
 }
 
 fn strip_matching_quotes(value: &str) -> &str {

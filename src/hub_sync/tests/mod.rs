@@ -6,8 +6,8 @@
 
 use super::cli::{format_report, parse_args, Invocation, SyncMode};
 use super::env::{mask_uri, HubEnv};
-use super::sync::{apply, document_id, plan, upsert_document, SyncOptions, UpsertOutcome};
 use super::selection::{validate_channel, Selection, CHANNELS, SCHEMA_COLLECTIONS};
+use super::sync::{apply, document_id, plan, upsert_document, SyncOptions, UpsertOutcome};
 use crate::provider::Storage;
 use crate::providers::json::JsonProvider;
 use serde_json::{json, Value};
@@ -47,17 +47,16 @@ fn database_falls_back_to_the_uri_path() {
   let env = HubEnv::parse("FORGE_HUB_URI=mongodb://127.0.0.1:27018/Schemas\n").expect("env");
   assert_eq!(env.database(), "Schemas");
 
-  let explicit = HubEnv::parse(
-    "FORGE_HUB_URI=mongodb://127.0.0.1:27018/Primary\nFORGE_HUB_DATABASE=Schemas\n",
-  )
-  .expect("env");
+  let explicit =
+    HubEnv::parse("FORGE_HUB_URI=mongodb://127.0.0.1:27018/Primary\nFORGE_HUB_DATABASE=Schemas\n")
+      .expect("env");
   assert_eq!(explicit.database(), "Schemas");
 }
 
 #[test]
 fn a_missing_uri_or_database_is_an_error_that_names_no_value() {
-  let error = HubEnv::parse("FORGE_DATA_URI=mongodb://user:sekret@host/\n")
-    .expect_err("no hub uri");
+  let error =
+    HubEnv::parse("FORGE_DATA_URI=mongodb://user:sekret@host/\n").expect_err("no hub uri");
   let message = error.to_string();
   assert!(message.contains("FORGE_HUB_URI"), "{message}");
   assert!(!message.contains("sekret"), "{message}");
@@ -105,17 +104,13 @@ fn masking_hides_passwords_and_secret_query_values() {
 
 #[test]
 fn a_hub_env_never_prints_its_credentials() {
-  let env = HubEnv::new(
-    "mongodb://alice:s3cret@127.0.0.1:27018/",
-    "Schemas",
-  );
+  let env = HubEnv::new("mongodb://alice:s3cret@127.0.0.1:27018/", "Schemas");
   let debug = format!("{:?}", env);
   assert!(!debug.contains("s3cret"), "{debug}");
   assert!(debug.contains("alice:***"), "{debug}");
 
-  let scrubbed = env.mask_text(
-    "connection failed for mongodb://alice:s3cret@127.0.0.1:27018/ (password s3cret)",
-  );
+  let scrubbed = env
+    .mask_text("connection failed for mongodb://alice:s3cret@127.0.0.1:27018/ (password s3cret)");
   assert!(!scrubbed.contains("s3cret"), "{scrubbed}");
   assert!(scrubbed.contains("alice:***"), "{scrubbed}");
 }
@@ -176,15 +171,24 @@ async fn the_dry_run_plan_counts_without_writing() {
   let unchanged = schema_doc("app.one", "release", "home", json!(1));
   let changed_old = schema_doc("app.one", "release", "tasks", json!(0));
   source
-    .insert("screens", schema_doc("app.one", "release", "home", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "home", json!(1)),
+    )
     .await
     .expect("insert home");
   source
-    .insert("screens", schema_doc("app.one", "release", "tasks", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "tasks", json!(1)),
+    )
     .await
     .expect("insert tasks");
   source
-    .insert("screens", schema_doc("app.two", "release", "home", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.two", "release", "home", json!(1)),
+    )
     .await
     .expect("insert app two");
   source
@@ -205,7 +209,10 @@ async fn the_dry_run_plan_counts_without_writing() {
     .await
     .expect("seed changed");
   target
-    .insert("screens", schema_doc("target.only", "release", "extra", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("target.only", "release", "extra", json!(1)),
+    )
     .await
     .expect("seed target only");
 
@@ -241,11 +248,17 @@ async fn apply_upserts_the_selection_and_never_deletes() {
   let target = provider(&target_dir).await;
 
   source
-    .insert("screens", schema_doc("app.one", "release", "home", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "home", json!(1)),
+    )
     .await
     .expect("insert home");
   source
-    .insert("screens", schema_doc("app.one", "release", "tasks", json!(2)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "tasks", json!(2)),
+    )
     .await
     .expect("insert tasks");
   source
@@ -258,11 +271,17 @@ async fn apply_upserts_the_selection_and_never_deletes() {
     .expect("insert user");
 
   target
-    .insert("screens", schema_doc("app.one", "release", "tasks", json!(0)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "tasks", json!(0)),
+    )
     .await
     .expect("seed stale");
   target
-    .insert("screens", schema_doc("target.only", "release", "extra", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("target.only", "release", "extra", json!(1)),
+    )
     .await
     .expect("seed target only");
   target
@@ -313,7 +332,9 @@ async fn apply_upserts_the_selection_and_never_deletes() {
   assert!(target.find_all("users").await.expect("users").len() == 1);
 
   // Re-applying converges to all-unchanged: the upsert is idempotent.
-  let again = apply(&source, &target, &options).await.expect("apply again");
+  let again = apply(&source, &target, &options)
+    .await
+    .expect("apply again");
   let totals = again.totals();
   assert_eq!((totals.insert, totals.update), (0, 0));
   assert_eq!(totals.unchanged, 2);
@@ -327,11 +348,17 @@ async fn apply_one_app_only() {
   let target = provider(&target_dir).await;
 
   source
-    .insert("screens", schema_doc("app.one", "release", "home", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.one", "release", "home", json!(1)),
+    )
     .await
     .expect("insert one");
   source
-    .insert("screens", schema_doc("app.two", "release", "home", json!(1)))
+    .insert(
+      "screens",
+      schema_doc("app.two", "release", "home", json!(1)),
+    )
     .await
     .expect("insert two");
 
@@ -358,11 +385,15 @@ async fn upsert_path_reports_insert_update_unchanged() {
 
   let doc = json!({"id": "a", "value": 1});
   assert_eq!(
-    upsert_document(&target, "screens", &doc).await.expect("insert"),
+    upsert_document(&target, "screens", &doc)
+      .await
+      .expect("insert"),
     UpsertOutcome::Inserted
   );
   assert_eq!(
-    upsert_document(&target, "screens", &doc).await.expect("same"),
+    upsert_document(&target, "screens", &doc)
+      .await
+      .expect("same"),
     UpsertOutcome::Unchanged
   );
   assert_eq!(
@@ -375,7 +406,8 @@ async fn upsert_path_reports_insert_update_unchanged() {
     target
       .find_by_id("screens", "a")
       .await
-      .expect("read").expect("stored doc")["value"],
+      .expect("read")
+      .expect("stored doc")["value"],
     json!(2)
   );
 }
@@ -397,10 +429,15 @@ async fn a_document_without_a_string_id_is_refused() {
 
 #[test]
 fn cli_defaults_to_all_apps_and_dry_run() {
-  let Invocation::Sync(args) =
-    parse_args(&strings(&["--from", "a.env", "--to", "b.env", "--channel", "release"]))
-      .expect("parse")
-  else {
+  let Invocation::Sync(args) = parse_args(&strings(&[
+    "--from",
+    "a.env",
+    "--to",
+    "b.env",
+    "--channel",
+    "release",
+  ]))
+  .expect("parse") else {
     panic!("expected sync invocation");
   };
   assert_eq!(args.selection, Selection::All);
@@ -411,17 +448,34 @@ fn cli_defaults_to_all_apps_and_dry_run() {
 #[test]
 fn cli_parses_app_selection_and_apply() {
   let Invocation::Sync(args) = parse_args(&strings(&[
-    "--from", "a.env", "--to", "b.env", "--channel", "beta", "--app", "com.tcs.taskflow",
+    "--from",
+    "a.env",
+    "--to",
+    "b.env",
+    "--channel",
+    "beta",
+    "--app",
+    "com.tcs.taskflow",
     "--apply",
   ]))
   .expect("parse") else {
     panic!("expected sync invocation");
   };
-  assert_eq!(args.selection, Selection::App("com.tcs.taskflow".to_string()));
+  assert_eq!(
+    args.selection,
+    Selection::App("com.tcs.taskflow".to_string())
+  );
   assert!(args.apply);
 
   let Invocation::Sync(explicit_dry_run) = parse_args(&strings(&[
-    "--from", "a.env", "--to", "b.env", "--channel", "release", "--all", "--dry-run",
+    "--from",
+    "a.env",
+    "--to",
+    "b.env",
+    "--channel",
+    "release",
+    "--all",
+    "--dry-run",
   ]))
   .expect("parse") else {
     panic!("expected sync invocation");
@@ -447,12 +501,23 @@ fn cli_rejects_conflicts_and_missing_values() {
   let error = parse_args(&strings(&["--from", "a.env", "--to", "b.env"])).expect_err("no channel");
   assert!(error.contains("--channel"), "{error}");
   let error = parse_args(&strings(&[
-    "--from", "a.env", "--to", "b.env", "--channel", "prod",
+    "--from",
+    "a.env",
+    "--to",
+    "b.env",
+    "--channel",
+    "prod",
   ]))
   .expect_err("bad channel");
   assert!(error.contains("prod"), "{error}");
   let error = parse_args(&strings(&[
-    "--from", "a.env", "--to", "b.env", "--channel", "release", "--app",
+    "--from",
+    "a.env",
+    "--to",
+    "b.env",
+    "--channel",
+    "release",
+    "--app",
   ]))
   .expect_err("missing app value");
   assert!(error.contains("--app"), "{error}");
@@ -462,8 +527,14 @@ fn cli_rejects_conflicts_and_missing_values() {
 
 #[test]
 fn cli_help_is_its_own_invocation() {
-  assert_eq!(parse_args(&strings(&["--help"])).expect("help"), Invocation::Help);
-  assert_eq!(parse_args(&strings(&["-h"])).expect("help"), Invocation::Help);
+  assert_eq!(
+    parse_args(&strings(&["--help"])).expect("help"),
+    Invocation::Help
+  );
+  assert_eq!(
+    parse_args(&strings(&["-h"])).expect("help"),
+    Invocation::Help
+  );
 }
 
 #[test]
@@ -494,19 +565,16 @@ fn the_report_masks_nothing_it_was_not_given_and_shows_the_counts() {
     &plan,
   );
   assert!(report.contains("dry-run (no writes)"), "{report}");
-  assert!(report.contains("channel: release, selection: all apps"), "{report}");
+  assert!(
+    report.contains("channel: release, selection: all apps"),
+    "{report}"
+  );
   assert!(report.contains("screens"), "{report}");
   assert!(report.contains("insert 1"), "{report}");
   assert!(report.contains("unchanged 7 (10 documents)"), "{report}");
   assert!(!report.contains("s3cret"), "{report}");
 
-  let applied = format_report(
-    SyncMode::Apply,
-    "from",
-    "to",
-    &options,
-    &plan,
-  );
+  let applied = format_report(SyncMode::Apply, "from", "to", &options, &plan);
   assert!(applied.contains("forge-sync: apply"), "{applied}");
   assert!(applied.contains("inserted 1"), "{applied}");
 }

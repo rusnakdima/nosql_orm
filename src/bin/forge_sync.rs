@@ -88,13 +88,7 @@ async fn run(args: SyncArgs) -> Result<(), String> {
   } else {
     hub_sync::plan(&source_provider, &target_provider, &options).await
   }
-  .map_err(|error| {
-    format!(
-      "{} / {}: {error}",
-      source.masked_uri(),
-      target.masked_uri()
-    )
-  })?;
+  .map_err(|error| format!("{} / {}: {error}", source.masked_uri(), target.masked_uri()))?;
 
   print!(
     "{}",
