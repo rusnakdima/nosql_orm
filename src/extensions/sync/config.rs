@@ -22,8 +22,8 @@ pub const DEFAULT_DRAIN_BATCH_SIZE: usize = 100;
 //
 // Defaults: outbox `__sync_outbox`, timestamp field `updated_at`, tombstone
 // marker `__tombstone`, drain batch size 100, conflict resolution
-// `LatestWins`, and writes stamped with the timestamp field when they carry
-// none.
+// `LatestWins`, writes stamped with the timestamp field when they carry
+// none, and no pull on read (`pull_on_read` off).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
   outbox_collection: String,
@@ -32,6 +32,7 @@ pub struct SyncConfig {
   drain_batch_size: usize,
   conflict_resolution: ConflictResolution,
   stamp_writes: bool,
+  pull_on_read: bool,
 }
 
 impl Default for SyncConfig {
@@ -43,6 +44,7 @@ impl Default for SyncConfig {
       drain_batch_size: DEFAULT_DRAIN_BATCH_SIZE,
       conflict_resolution: ConflictResolution::LatestWins,
       stamp_writes: true,
+      pull_on_read: false,
     }
   }
 }
@@ -88,6 +90,13 @@ impl SyncConfig {
     self
   }
 
+  // Whether the first read of a collection pulls it from the remote before
+  // answering. Off by default: pulling is then explicit (`pull`/`pull_all`).
+  pub fn with_pull_on_read(mut self, pull: bool) -> Self {
+    self.pull_on_read = pull;
+    self
+  }
+
   pub fn outbox_collection(&self) -> &str {
     &self.outbox_collection
   }
@@ -110,6 +119,10 @@ impl SyncConfig {
 
   pub fn stamp_writes(&self) -> bool {
     self.stamp_writes
+  }
+
+  pub fn pull_on_read(&self) -> bool {
+    self.pull_on_read
   }
 
   pub(crate) fn validate(&self) -> OrmResult<()> {
@@ -140,7 +153,8 @@ impl SyncConfig {
   //     "tombstone_marker": "__tombstone",
   //     "drain_batch_size": 100,
   //     "conflict_resolution": "latest_wins",
-  //     "stamp_writes": true
+  //     "stamp_writes": true,
+  //     "pull_on_read": false
   //   }
   //
   // Every field is optional; omitted fields keep their defaults. Unknown
@@ -173,6 +187,11 @@ impl SyncConfig {
     if let Some(stamp) = object.get("stamp_writes") {
       config.stamp_writes = stamp.as_bool().ok_or_else(|| {
         OrmError::Validation("sync config 'stamp_writes' must be a boolean".to_string())
+      })?;
+    }
+    if let Some(pull) = object.get("pull_on_read") {
+      config.pull_on_read = pull.as_bool().ok_or_else(|| {
+        OrmError::Validation("sync config 'pull_on_read' must be a boolean".to_string())
       })?;
     }
     config.validate()?;

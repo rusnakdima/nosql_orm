@@ -6,7 +6,8 @@
 // remote when it is reachable. Pulling applies remote changes locally with
 // last-write-wins by the configured timestamp field, and deletion tombstones
 // kept in the outbox stop a stale remote copy from resurrecting a deleted
-// record.
+// record. A pull is explicit (`pull`, `pull_all`) or automatic on a
+// collection's first read in the process (`pull_on_read`).
 //
 // The copying primitives are `ProviderSync`'s; this wrapper only decides what
 // to copy and when. Like `RoutingStorage` it knows no app's collections or
@@ -15,14 +16,16 @@
 use super::config::SyncConfig;
 use crate::error::{OrmError, OrmResult};
 use crate::nosql_index::NosqlIndex;
-use crate::provider::{Capability, IndexInfo, ProviderCapabilities, Storage};
+use crate::provider::{Capability, IndexInfo, ProviderCapabilities, SchemaIntrospection, Storage};
 use crate::providers::sync::{ProviderSync, SyncOptions};
 use crate::query::Filter;
 use crate::utils::{compare_timestamps, generate_id, get_document_id};
 use async_trait::async_trait;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 // Journal record keys. The outbox is an ordinary collection in the local
 // store, so these are the only fixed names; the record's own timestamp field
@@ -67,6 +70,31 @@ pub struct PullReport {
   pub updated: usize,
   // Remote documents that lost to the local copy or a tombstone.
   pub skipped: usize,
+}
+
+// What one `pull_all` round did across the remote's collections. A collection
+// that could not be pulled is named in `failed` and does not abort the round.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullAllReport {
+  // Collections pulled in this round (already-pulled ones are skipped).
+  pub collections: usize,
+  // Sum of `PullReport::inserted` over the pulled collections.
+  pub inserted: usize,
+  // Sum of `PullReport::updated` over the pulled collections.
+  pub updated: usize,
+  // Sum of `PullReport::skipped` over the pulled collections.
+  pub skipped: usize,
+  // Collections whose pull errored (their local copy is kept).
+  pub failed: Vec<String>,
+}
+
+// Which collections were already pulled in this process, shared by every
+// clone of the wrapper. `pull_on_read` pulls a collection on its first read
+// only; `in_progress` keeps that pull from recursing into itself.
+#[derive(Debug, Default)]
+struct PullState {
+  in_progress: BTreeSet<String>,
+  pulled: BTreeSet<String>,
 }
 
 enum DrainStep {
@@ -149,6 +177,9 @@ pub struct SyncStorage<L: Storage, R: Storage> {
   // `None` makes the wrapper a plain local store: no outbox, no remote calls.
   remote: Option<R>,
   config: SyncConfig,
+  // Pull bookkeeping, shared by clones so one process pulls each collection
+  // at most once.
+  pull_state: Arc<Mutex<PullState>>,
 }
 
 impl<L: Storage, R: Storage> SyncStorage<L, R> {
@@ -162,6 +193,7 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
       local,
       remote: Some(remote),
       config,
+      pull_state: Arc::default(),
     })
   }
 
@@ -172,6 +204,7 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
       local,
       remote: None,
       config: SyncConfig::default(),
+      pull_state: Arc::default(),
     }
   }
 
@@ -185,6 +218,7 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
         local,
         remote: None,
         config,
+        pull_state: Arc::default(),
       }),
     }
   }
@@ -611,6 +645,47 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
       .map(|_| ())
   }
 
+  // Pull one collection once per process: the bookkeeping shared by
+  // `pull_on_read` and `pull_all`. `Ok(None)` means it was already pulled (or
+  // is being pulled right now), so nothing ran. A collection counts as pulled
+  // after the attempt even when it failed: one attempt per process keeps an
+  // offline remote from being retried on every read, and the next process (or
+  // an explicit `pull`) retries.
+  async fn pull_once(&self, collection: &str) -> OrmResult<Option<PullReport>> {
+    {
+      let mut state = self.pull_state.lock().await;
+      if state.pulled.contains(collection) || state.in_progress.contains(collection) {
+        return Ok(None);
+      }
+      state.in_progress.insert(collection.to_string());
+    }
+    let result = self.pull(collection).await;
+    {
+      let mut state = self.pull_state.lock().await;
+      state.in_progress.remove(collection);
+      state.pulled.insert(collection.to_string());
+    }
+    result.map(Some)
+  }
+
+  // The read path of `pull_on_read`: pull a collection on its first read in
+  // this process, before the local store answers. A failed pull is logged and
+  // the read degrades to the local copy - an unreachable remote never fails a
+  // read, the same posture as the outbox drain.
+  async fn pull_before_read(&self, collection: &str) {
+    if !self.config.pull_on_read() || self.remote.is_none() || collection == self.outbox() {
+      return;
+    }
+    match self.pull_once(collection).await {
+      Ok(_) => {}
+      Err(error) => tracing::warn!(
+        collection,
+        %error,
+        "sync: pull on read failed; serving the local copy"
+      ),
+    }
+  }
+
   // Apply remote changes locally. Last-write-wins by the timestamp field is
   // the default policy; a tombstone always blocks a copy that is not newer,
   // whatever the policy says, so a deletion cannot be resurrected by a stale
@@ -654,6 +729,54 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
     }
     Ok(report)
   }
+
+  // Pull every collection the remote has: the reverse direction of the outbox
+  // drain, for use once at boot. Collections already pulled by this process
+  // are skipped (the bookkeeping is shared with `pull_on_read`), and the
+  // outbox collection is never pulled - a remote's queue is not this
+  // process's. A collection that fails is logged and named in the report
+  // instead of aborting the round; only listing the remote can fail the call.
+  //
+  // The remote must expose its collections (`SchemaIntrospection`), which
+  // every shipped provider does.
+  pub async fn pull_all(&self) -> OrmResult<PullAllReport>
+  where
+    R: SchemaIntrospection,
+  {
+    let mut report = PullAllReport::default();
+    let Some(remote) = self.remote.as_ref() else {
+      return Ok(report);
+    };
+    let mut collections: Vec<String> = remote
+      .list_collections()
+      .await?
+      .into_iter()
+      .map(|meta| meta.name)
+      .filter(|name| !name.starts_with("system.") && name != self.outbox())
+      .collect();
+    collections.sort();
+    collections.dedup();
+    for collection in collections {
+      match self.pull_once(&collection).await {
+        Ok(Some(pulled)) => {
+          report.collections += 1;
+          report.inserted += pulled.inserted;
+          report.updated += pulled.updated;
+          report.skipped += pulled.skipped;
+        }
+        Ok(None) => {}
+        Err(error) => {
+          tracing::warn!(
+            collection,
+            %error,
+            "sync: pull_all could not pull a collection; keeping the local copy"
+          );
+          report.failed.push(collection);
+        }
+      }
+    }
+    Ok(report)
+  }
 }
 
 #[async_trait]
@@ -669,6 +792,7 @@ impl<L: Storage, R: Storage> Storage for SyncStorage<L, R> {
   }
 
   async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>> {
+    self.pull_before_read(collection).await;
     self.local.find_by_id(collection, id).await
   }
 
@@ -697,6 +821,7 @@ impl<L: Storage, R: Storage> Storage for SyncStorage<L, R> {
     sort_by: Option<&str>,
     sort_asc: bool,
   ) -> OrmResult<Vec<Value>> {
+    self.pull_before_read(collection).await;
     self
       .local
       .find_many(collection, filter, skip, limit, sort_by, sort_asc)
@@ -795,10 +920,12 @@ impl<L: Storage, R: Storage> Storage for SyncStorage<L, R> {
   }
 
   async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64> {
+    self.pull_before_read(collection).await;
     self.local.count(collection, filter).await
   }
 
   async fn aggregate(&self, collection: &str, pipeline: Vec<Value>) -> OrmResult<Vec<Value>> {
+    self.pull_before_read(collection).await;
     self.local.aggregate(collection, pipeline).await
   }
 

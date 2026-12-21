@@ -20,7 +20,7 @@ pub use config::{
   DEFAULT_TOMBSTONE_MARKER,
 };
 pub use engine::{SyncEngine, SyncEntry, SyncOp, SyncStatus};
-pub use storage::{DrainReport, PullReport, SyncStorage};
+pub use storage::{DrainReport, PullAllReport, PullReport, SyncStorage};
 
 #[cfg(all(test, feature = "json"))]
 mod tests;

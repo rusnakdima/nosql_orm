@@ -24,13 +24,15 @@ let config = SyncConfig::from_json(&serde_json::json!({
   "tombstone_marker": "__tombstone",       // default
   "drain_batch_size": 100,                 // default
   "conflict_resolution": "latest_wins",    // default
-  "stamp_writes": true                    // default
+  "stamp_writes": true,                    // default
+  "pull_on_read": false                   // default
 }))?;
 
 let storage = SyncStorage::with_config(local, remote, config)?;
 
 storage.insert("tasks", doc).await?;   // local first, queued, drained if online
 storage.pull("tasks").await?;          // remote changes applied locally
+storage.pull_all().await?;            // every remote collection, once at boot
 storage.drain().await?;               // push whatever is queued
 storage.pending_count().await?;        // writes still owed to the remote
 ```
@@ -53,6 +55,16 @@ runtime from configuration.
   configured timestamp field. `ConflictResolution` selects the policy:
   `LatestWins` (default), `PreferSource` (local always wins) or `PreferTarget`
   (remote always wins).
+- **Pull on read** (`pull_on_read`, default off). When on, the first read of a
+  collection in this process pulls it from the remote before answering; later
+  reads never re-pull. A collection is attempted at most once per process, an
+  unreachable remote is logged and the read degrades to the local copy (it
+  never fails), and the next process (or an explicit `pull`) retries.
+- **Pull all**. `pull_all()` lists the remote's collections and pulls each
+  one, sharing the pull-on-read bookkeeping (already-pulled collections are
+  skipped) and never pulling the outbox collection. It needs a remote that
+  exposes its collections. A collection that fails is logged and reported in
+  `PullAllReport::failed` instead of aborting the round.
 - **Tombstones.** A local deletion leaves a tombstone in the outbox. A remote
   copy that is not newer than the tombstone can never resurrect the row, even
   after the deletion was pushed. A genuinely newer remote write resolves the

@@ -1,5 +1,6 @@
 // Tests for the sync wrapper: durable offline queueing, draining, pull
-// last-write-wins, tombstones and the local-only (no remote) shape.
+// last-write-wins, tombstones, pull-on-read, pull-all and the local-only (no
+// remote) shape.
 
 use super::{SyncConfig, SyncStorage};
 use crate::error::{OrmError, OrmResult};
@@ -85,6 +86,10 @@ impl Storage for Broken {
 
 async fn json_provider(dir: &tempfile::TempDir) -> JsonProvider {
   JsonProvider::new(dir.path()).await.expect("json provider")
+}
+
+fn pull_on_read_config() -> SyncConfig {
+  SyncConfig::from_json(&json!({"pull_on_read": true})).expect("pull-on-read config")
 }
 
 #[tokio::test]
@@ -304,6 +309,229 @@ async fn pull_applies_remote_changes_with_last_write_wins() {
 }
 
 #[tokio::test]
+async fn pull_on_read_fetches_a_collection_on_its_first_read() {
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let remote = json_provider(&remote_dir).await;
+  remote
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "remote only", "updated_at": "2026-01-01T00:00:00Z"}),
+    )
+    .await
+    .expect("seed remote");
+
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    remote.clone(),
+    pull_on_read_config(),
+  )
+  .expect("storage");
+
+  let rows = storage.find_all("tasks").await.expect("first read");
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0]["title"], json!("remote only"));
+
+  // A row written to the remote afterwards is not seen: the collection was
+  // pulled once and later reads never re-pull.
+  remote
+    .insert("tasks", json!({"id": "t2", "title": "later"}))
+    .await
+    .expect("later remote write");
+  let rows = storage.find_all("tasks").await.expect("second read");
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0]["id"], json!("t1"));
+}
+
+#[tokio::test]
+async fn pull_on_read_merges_with_last_write_wins() {
+  // An older remote copy does not overwrite the newer local one.
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let local = json_provider(&local_dir).await;
+  let remote = json_provider(&remote_dir).await;
+  local
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "local", "updated_at": "2026-01-02T00:00:00Z"}),
+    )
+    .await
+    .expect("seed local");
+  remote
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "stale", "updated_at": "2026-01-01T00:00:00Z"}),
+    )
+    .await
+    .expect("seed remote");
+  let storage = SyncStorage::with_config(local, remote, pull_on_read_config()).expect("storage");
+  let doc = storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("read")
+    .expect("t1");
+  assert_eq!(doc["title"], json!("local"));
+
+  // A newer remote copy overwrites the older local one.
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let local = json_provider(&local_dir).await;
+  let remote = json_provider(&remote_dir).await;
+  local
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "local", "updated_at": "2026-01-02T00:00:00Z"}),
+    )
+    .await
+    .expect("seed local");
+  remote
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "fresh", "updated_at": "2026-01-03T00:00:00Z"}),
+    )
+    .await
+    .expect("seed remote");
+  let storage = SyncStorage::with_config(local, remote, pull_on_read_config()).expect("storage");
+  let doc = storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("read")
+    .expect("t1");
+  assert_eq!(doc["title"], json!("fresh"));
+}
+
+#[tokio::test]
+async fn pull_on_read_keeps_a_tombstoned_row_deleted() {
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let remote = json_provider(&remote_dir).await;
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    remote.clone(),
+    pull_on_read_config(),
+  )
+  .expect("storage");
+  storage
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "doomed", "updated_at": "2026-01-01T00:00:00Z"}),
+    )
+    .await
+    .expect("insert");
+  storage.delete("tasks", "t1").await.expect("delete");
+  assert!(remote
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("remote read")
+    .is_none());
+
+  // A stale replica re-appears on the remote; the first read must not
+  // resurrect the deleted row.
+  remote
+    .insert(
+      "tasks",
+      json!({"id": "t1", "title": "stale", "updated_at": "2026-01-01T00:00:00Z"}),
+    )
+    .await
+    .expect("stale copy");
+  assert!(storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("read")
+    .is_none());
+}
+
+#[tokio::test]
+async fn without_pull_on_read_a_read_never_pulls() {
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let remote = json_provider(&remote_dir).await;
+  remote
+    .insert("tasks", json!({"id": "t1", "title": "remote only"}))
+    .await
+    .expect("seed remote");
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    remote,
+    SyncConfig::default(),
+  )
+  .expect("storage");
+
+  assert!(storage.find_all("tasks").await.expect("read").is_empty());
+  assert!(storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("read")
+    .is_none());
+}
+
+#[tokio::test]
+async fn an_unreachable_remote_degrades_to_the_local_copy() {
+  let local_dir = tempdir().expect("local tempdir");
+  let local = json_provider(&local_dir).await;
+  local
+    .insert("tasks", json!({"id": "t1", "title": "local"}))
+    .await
+    .expect("seed local");
+  let storage = SyncStorage::with_config(local, Broken, pull_on_read_config()).expect("storage");
+
+  let found = storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("an offline pull must not fail a read");
+  assert_eq!(found.expect("t1")["title"], json!("local"));
+  // The failed attempt is not retried on every read.
+  assert!(storage
+    .find_by_id("tasks", "t1")
+    .await
+    .expect("second read")
+    .is_some());
+}
+
+#[tokio::test]
+async fn pull_all_covers_every_remote_collection() {
+  let local_dir = tempdir().expect("local tempdir");
+  let remote_dir = tempdir().expect("remote tempdir");
+  let remote = json_provider(&remote_dir).await;
+  remote
+    .insert("tasks", json!({"id": "t1", "title": "task"}))
+    .await
+    .expect("seed tasks");
+  remote
+    .insert("notes", json!({"id": "n1", "title": "note"}))
+    .await
+    .expect("seed notes");
+  // A remote's own outbox is not this process's queue: it is never pulled.
+  remote
+    .insert("__sync_outbox", json!({"id": "foreign", "op": "upsert"}))
+    .await
+    .expect("seed foreign outbox");
+
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    remote,
+    SyncConfig::default(),
+  )
+  .expect("storage");
+  let report = storage.pull_all().await.expect("pull all");
+  assert_eq!(report.collections, 2);
+  assert_eq!(report.inserted, 2);
+  assert!(report.failed.is_empty());
+  assert_eq!(storage.find_all("tasks").await.expect("tasks").len(), 1);
+  assert_eq!(storage.find_all("notes").await.expect("notes").len(), 1);
+  assert!(storage
+    .local()
+    .find_all("__sync_outbox")
+    .await
+    .expect("outbox")
+    .is_empty());
+
+  // Every collection is pulled once: a second round has nothing left.
+  let report = storage.pull_all().await.expect("second pull all");
+  assert_eq!(report.collections, 0);
+}
+
+#[tokio::test]
 async fn conflict_resolution_is_read_from_the_config() {
   let local_dir = tempdir().expect("local tempdir");
   let remote_dir = tempdir().expect("remote tempdir");
@@ -451,6 +679,7 @@ fn config_parses_from_runtime_json_with_documented_defaults() {
   assert_eq!(defaults.tombstone_marker(), "__tombstone");
   assert_eq!(defaults.drain_batch_size(), 100);
   assert!(defaults.stamp_writes());
+  assert!(!defaults.pull_on_read());
   assert_eq!(
     defaults.conflict_resolution(),
     crate::providers::sync::ConflictResolution::LatestWins
@@ -467,7 +696,8 @@ fn config_parses_from_runtime_json_with_documented_defaults() {
     "tombstone_marker": "gone",
     "drain_batch_size": 7,
     "conflict_resolution": "prefer_source",
-    "stamp_writes": false
+    "stamp_writes": false,
+    "pull_on_read": true
   }))
   .expect("config");
   assert_eq!(config.outbox_collection(), "queue");
@@ -475,6 +705,7 @@ fn config_parses_from_runtime_json_with_documented_defaults() {
   assert_eq!(config.tombstone_marker(), "gone");
   assert_eq!(config.drain_batch_size(), 7);
   assert!(!config.stamp_writes());
+  assert!(config.pull_on_read());
   assert_eq!(
     config.conflict_resolution(),
     crate::providers::sync::ConflictResolution::PreferSource
@@ -483,6 +714,7 @@ fn config_parses_from_runtime_json_with_documented_defaults() {
   assert!(SyncConfig::from_json(&json!({"drain_batch_size": 0})).is_err());
   assert!(SyncConfig::from_json(&json!({"outbox_collection": " "})).is_err());
   assert!(SyncConfig::from_json(&json!({"conflict_resolution": "nope"})).is_err());
+  assert!(SyncConfig::from_json(&json!({"pull_on_read": "yes"})).is_err());
   assert!(SyncConfig::from_json(&json!("queue")).is_err());
 }
 
@@ -535,4 +767,58 @@ async fn syncs_a_json_local_store_with_a_live_mongo_remote() {
   assert_eq!(remote_doc["title"], json!("from json"));
 
   let _ = mongo.drop_collection("sync_wrapper_live").await;
+}
+
+// One live pull test: a remote-only MongoDB row reaches the local JSON store
+// on its first read. Like the test above it returns early without a live
+// deployment.
+#[cfg(feature = "mongo")]
+#[tokio::test]
+async fn pull_on_read_fetches_remote_only_rows_from_a_live_mongo() {
+  use crate::provider::AdminCommands;
+  use crate::providers::mongo::MongoProvider;
+  use std::time::Duration;
+
+  let uri = std::env::var("NOSQL_ORM_MONGO_URI")
+    .unwrap_or_else(|_| "mongodb://127.0.0.1:27018".to_string());
+  let mongo = match tokio::time::timeout(
+    Duration::from_secs(3),
+    MongoProvider::connect(&uri, "nosql_orm_sync_test"),
+  )
+  .await
+  {
+    Ok(Ok(provider)) => provider,
+    _ => return,
+  };
+  match tokio::time::timeout(Duration::from_secs(3), mongo.health_check()).await {
+    Ok(Ok(true)) => {}
+    _ => return,
+  }
+
+  let _ = mongo.drop_collection("sync_pull_live").await;
+  mongo
+    .insert(
+      "sync_pull_live",
+      json!({"id": "r1", "title": "from mongo", "updated_at": "2026-01-01T00:00:00Z"}),
+    )
+    .await
+    .expect("seed mongo");
+
+  let local_dir = tempdir().expect("local tempdir");
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    mongo.clone(),
+    pull_on_read_config(),
+  )
+  .expect("storage");
+  let found = storage
+    .find_by_id("sync_pull_live", "r1")
+    .await
+    .expect("read");
+  assert_eq!(
+    found.expect("pulled from mongo")["title"],
+    json!("from mongo")
+  );
+
+  let _ = mongo.drop_collection("sync_pull_live").await;
 }
