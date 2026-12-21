@@ -34,7 +34,10 @@ pub struct MongoProvider {
 
 impl MongoProvider {
   pub async fn connect(uri: impl AsRef<str>, db_name: impl AsRef<str>) -> OrmResult<Self> {
-    let options = map_err_connection(mongodb::options::ClientOptions::parse(uri.as_ref()).await)?;
+    // On a platform whose resolver configuration the driver cannot read
+    // (Android), an SRV address is expanded here first; everywhere else
+    // this is exactly `ClientOptions::parse`.
+    let options = super::dns::parse_client_options(uri.as_ref()).await?;
     let client = map_err_connection(mongodb::Client::with_options(options))?;
 
     Ok(Self {

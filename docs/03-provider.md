@@ -127,6 +127,13 @@ shallow merge, and `delete_many(None)` removes every document.
   `ProviderConfig::new(uri).with_database(database)` and
   `MongoProvider::from_config(&config).await?`. The provider also exposes
   `create_mongo_index` and `drop_mongo_index`.
+  `mongodb+srv` addresses resolve through the driver wherever the OS resolver
+  configuration is readable (`/etc/resolv.conf`). Android has no such file, so
+  there the provider resolves the SRV/TXT records itself through the platform's
+  DNS servers (the readable `*.dns<N>` system properties) and hands the driver
+  the expanded address; the connection string is never logged. When the
+  platform exposes no readable DNS server, the driver's public resolver preset
+  is the last resort.
 - `RedisProvider::new(url).await?` stores JSON at `<prefix><collection>:<id>`
   and tracks IDs in a set. `with_prefix` overrides `nosql_orm:`. `publish`
   sends a value to a channel. See [transactions](07-features/07v-transactions.md)

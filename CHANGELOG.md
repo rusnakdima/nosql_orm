@@ -22,6 +22,10 @@ Recent work (2026-11-20 → 2026-12-20); no release tag yet.
 - Provider capabilities and architecture guides consolidated in `docs/`.
 
 ### Fixed
+- `mongodb+srv` hub addresses resolve on Android: when the driver's resolver
+  configuration (`/etc/resolv.conf`) is absent, the Mongo provider resolves
+  SRV/TXT itself through the platform's DNS servers and expands the address
+  for the driver. Desktop behaviour is unchanged.
 - Case-insensitive substring matching restored for `Contains`.
 - Storage keeps file modes, skips temporary non-record files, keeps cached records when a delete fails, surfaces strict collection read errors, and resolves collections from the canonical `data/` directory.
 - MySQL collection names are read independently of the database name.
