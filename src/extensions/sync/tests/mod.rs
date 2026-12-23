@@ -88,6 +88,75 @@ async fn json_provider(dir: &tempfile::TempDir) -> JsonProvider {
   JsonProvider::new(dir.path()).await.expect("json provider")
 }
 
+// A remote shaped like MongoProvider's output: documents whose BSON `_id` was
+// normalised into `id` and arrives as extended JSON (`{"$oid": "<hex>"}`).
+#[derive(Clone)]
+struct ObjectIdRemote(Vec<Value>);
+
+#[async_trait]
+impl Storage for ObjectIdRemote {
+  async fn insert(&self, _collection: &str, _doc: Value) -> OrmResult<Value> {
+    Err(offline())
+  }
+
+  async fn find_by_id(&self, _collection: &str, _id: &str) -> OrmResult<Option<Value>> {
+    Err(offline())
+  }
+
+  async fn find_many(
+    &self,
+    _collection: &str,
+    _filter: Option<&Filter>,
+    _skip: Option<u64>,
+    _limit: Option<u64>,
+    _sort_by: Option<&str>,
+    _sort_asc: bool,
+  ) -> OrmResult<Vec<Value>> {
+    Ok(self.0.clone())
+  }
+
+  async fn update(&self, _collection: &str, _id: &str, _doc: Value) -> OrmResult<Value> {
+    Err(offline())
+  }
+
+  async fn patch(&self, _collection: &str, _id: &str, _patch: Value) -> OrmResult<Value> {
+    Err(offline())
+  }
+
+  async fn delete(&self, _collection: &str, _id: &str) -> OrmResult<bool> {
+    Err(offline())
+  }
+
+  async fn delete_many(&self, _collection: &str, _filter: Option<Filter>) -> OrmResult<usize> {
+    Err(offline())
+  }
+
+  async fn update_many(
+    &self,
+    _collection: &str,
+    _filter: Option<Filter>,
+    _updates: Value,
+  ) -> OrmResult<usize> {
+    Err(offline())
+  }
+
+  async fn count(&self, _collection: &str, _filter: Option<&Filter>) -> OrmResult<u64> {
+    Err(offline())
+  }
+
+  async fn create_index(&self, _collection: &str, _index: &NosqlIndex) -> OrmResult<()> {
+    Err(offline())
+  }
+
+  async fn drop_index(&self, _collection: &str, _index_name: &str) -> OrmResult<()> {
+    Err(offline())
+  }
+
+  async fn list_indexes(&self, _collection: &str) -> OrmResult<Vec<IndexInfo>> {
+    Err(offline())
+  }
+}
+
 fn pull_on_read_config() -> SyncConfig {
   SyncConfig::from_json(&json!({"pull_on_read": true})).expect("pull-on-read config")
 }
@@ -306,6 +375,39 @@ async fn pull_applies_remote_changes_with_last_write_wins() {
       .expect("t1")["title"],
     json!("fresh")
   );
+}
+
+#[tokio::test]
+async fn pull_keeps_a_document_whose_id_is_a_bson_object_id() {
+  // MongoProvider normalises `_id` into `id`, so an ObjectId arrives as
+  // extended JSON. It is a real document and must not be skipped.
+  let local_dir = tempdir().expect("local tempdir");
+  let remote = ObjectIdRemote(vec![
+    json!({"id": {"$oid": "507f1f77bcf86cd799439011"}, "title": "object id"}),
+    json!({"id": "t1", "title": "string id"}),
+  ]);
+  let storage =
+    SyncStorage::with_config(json_provider(&local_dir).await, remote, SyncConfig::default())
+      .expect("storage");
+
+  let report = storage.pull("tasks").await.expect("pull");
+  assert_eq!(report.inserted, 2, "both id shapes are pulled");
+  let doc = storage
+    .find_by_id("tasks", "507f1f77bcf86cd799439011")
+    .await
+    .expect("read")
+    .expect("the object-id document");
+  assert_eq!(doc["title"], json!("object id"));
+  assert_eq!(
+    doc["id"],
+    json!("507f1f77bcf86cd799439011"),
+    "the id is stored in its string form"
+  );
+
+  // A second pull updates in place instead of duplicating the document.
+  let report = storage.pull("tasks").await.expect("second pull");
+  assert_eq!(report.inserted, 0);
+  assert_eq!(storage.find_all("tasks").await.expect("all").len(), 2);
 }
 
 #[tokio::test]

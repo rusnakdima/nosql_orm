@@ -697,10 +697,17 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
     };
     let remote_docs = remote.find_all(collection).await?;
     let mut tombstones = self.tombstones().await?;
-    for remote_doc in remote_docs {
+    for mut remote_doc in remote_docs {
       let Some(id) = get_document_id(&remote_doc).map(str::to_string) else {
         continue;
       };
+      // The local stores address a document by its string id. A BSON ObjectId
+      // arrives as extended JSON (`{"$oid": "<hex>"}`) and is rewritten to its
+      // hex form before the write: the local insert would otherwise re-key the
+      // document with a fresh generated id.
+      if remote_doc.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+        remote_doc["id"] = Value::String(id.clone());
+      }
       let remote_ts = remote_doc.get(self.timestamp_field()).cloned();
       if let Some(tombstone) = tombstones.timestamp(collection, &id) {
         if compare_timestamps(remote_ts.as_ref(), Some(&tombstone)) != Ordering::Greater {

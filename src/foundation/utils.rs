@@ -23,8 +23,13 @@ impl DocumentExt for Value {
   }
 }
 
+// The id a document is addressed by: `id` as a plain string, or the hex of a
+// BSON ObjectId that MongoProvider normalised from `_id` into extended JSON
+// (`{"$oid": "<hex>"}`). One reader, so no caller silently drops such a doc.
 pub fn get_document_id(doc: &Value) -> Option<&str> {
-  doc.get("id").and_then(|v| v.as_str())
+  let id = doc.get("id")?;
+  id.as_str()
+    .or_else(|| id.get("$oid").and_then(|oid| oid.as_str()))
 }
 
 pub fn get_document_id_string(doc: &Value) -> OrmResult<String> {
