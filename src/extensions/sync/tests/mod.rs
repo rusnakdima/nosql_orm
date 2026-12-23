@@ -386,9 +386,12 @@ async fn pull_keeps_a_document_whose_id_is_a_bson_object_id() {
     json!({"id": {"$oid": "507f1f77bcf86cd799439011"}, "title": "object id"}),
     json!({"id": "t1", "title": "string id"}),
   ]);
-  let storage =
-    SyncStorage::with_config(json_provider(&local_dir).await, remote, SyncConfig::default())
-      .expect("storage");
+  let storage = SyncStorage::with_config(
+    json_provider(&local_dir).await,
+    remote,
+    SyncConfig::default(),
+  )
+  .expect("storage");
 
   let report = storage.pull("tasks").await.expect("pull");
   assert_eq!(report.inserted, 2, "both id shapes are pulled");
