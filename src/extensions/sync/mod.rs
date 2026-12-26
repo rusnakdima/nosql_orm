@@ -12,15 +12,20 @@
 // injected and every name comes from `SyncConfig` at runtime.
 
 mod config;
+mod drain;
 mod engine;
+mod pull;
 mod storage;
+mod tombstones;
 
 pub use config::{
   SyncConfig, DEFAULT_DRAIN_BATCH_SIZE, DEFAULT_OUTBOX_COLLECTION, DEFAULT_TIMESTAMP_FIELD,
   DEFAULT_TOMBSTONE_MARKER,
 };
+pub use drain::DrainReport;
 pub use engine::{SyncEngine, SyncEntry, SyncOp, SyncStatus};
-pub use storage::{DrainReport, PullAllReport, PullReport, SyncStorage};
+pub use pull::{PullAllReport, PullReport};
+pub use storage::SyncStorage;
 
 #[cfg(all(test, feature = "json"))]
 mod tests;

@@ -217,10 +217,8 @@ fn ado_value(value: &str) -> String {
   }
 }
 
-// url is read only by the cfg branch for the chosen backend; without any
-// backend feature every branch returns missing_feature and never touches it.
-#[allow(unused_variables)]
 pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn StorageBackend>> {
+  let _ = url;
   match kind {
     BackendKind::Json => {
       #[cfg(feature = "json")]
@@ -406,9 +404,24 @@ pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn 
   }
 }
 
-// Called by every match arm whose backend feature is disabled, so it is
-// unused only when all backends are enabled at once.
-#[allow(dead_code)]
+// Called by every match arm whose backend feature is disabled.
+#[cfg(not(all(
+  feature = "json",
+  feature = "sql-sqlite",
+  feature = "sql-postgres",
+  feature = "sql-mysql",
+  feature = "sql-mssql",
+  feature = "sql-oracle",
+  feature = "sql-duckdb",
+  feature = "sql-clickhouse",
+  feature = "mongo",
+  feature = "redis",
+  feature = "couchdb",
+  feature = "dynamodb",
+  feature = "elasticsearch",
+  feature = "etcd",
+  feature = "influxdb",
+)))]
 fn missing_feature(kind: &str) -> OrmError {
   OrmError::NotSupported(format!(
     "the {} backend is not available: enable the matching nosql_orm feature",

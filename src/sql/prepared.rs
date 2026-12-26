@@ -128,18 +128,15 @@ impl PreparedStatementCache {
 }
 
 // Public compatibility type: batched execution is not wired into a provider
-// yet, so its private fields have no internal readers.
-#[allow(dead_code)]
+// yet, so `batch_size` is accepted by `new` without being stored.
 pub struct BatchPreparedStatements {
   cache: PreparedStatementCache,
-  batch_size: usize,
 }
 
 impl BatchPreparedStatements {
-  pub fn new(max_size: usize, batch_size: usize) -> Self {
+  pub fn new(max_size: usize, _batch_size: usize) -> Self {
     Self {
       cache: PreparedStatementCache::new(max_size),
-      batch_size,
     }
   }
 
