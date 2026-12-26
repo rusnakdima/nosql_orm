@@ -120,7 +120,7 @@ impl SchemaIntrospection for ClickHouseProvider {
       storage_size_bytes: size,
       index_count: 0,
       index_size_bytes: 0,
-      average_document_size: if count > 0 { size / count } else { 0 },
+      average_document_size: size.checked_div(count).unwrap_or(0),
     })
   }
 

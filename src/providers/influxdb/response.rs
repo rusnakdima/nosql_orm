@@ -41,8 +41,7 @@ pub(super) struct InfluxSeries {
 }
 
 pub(super) fn parse_response(body: &str) -> OrmResult<Vec<InfluxSeries>> {
-  let parsed: InfluxResponse =
-    serde_json::from_str(body).map_err(|e| OrmError::Serialization(e))?;
+  let parsed: InfluxResponse = serde_json::from_str(body).map_err(OrmError::Serialization)?;
 
   if let Some(err) = parsed.error {
     return Err(OrmError::Query(err));
@@ -75,7 +74,7 @@ pub(super) fn docs_from_last_series(series: Vec<InfluxSeries>) -> OrmResult<Vec<
         Value::String(t) => t.clone(),
         other => other.to_string(),
       };
-      let mut doc: Value = serde_json::from_str(&text).map_err(|e| OrmError::Serialization(e))?;
+      let mut doc: Value = serde_json::from_str(&text).map_err(OrmError::Serialization)?;
       // The tag is authoritative for identity: a document written before an
       // `id` field existed still reads back under the right key.
       if let (Some(id), Some(obj)) = (id.as_ref(), doc.as_object_mut()) {

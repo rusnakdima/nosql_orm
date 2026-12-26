@@ -492,11 +492,7 @@ impl SchemaIntrospection for EtcdProvider {
       storage_size_bytes: size_bytes,
       index_count: 0,
       index_size_bytes: 0,
-      average_document_size: if document_count == 0 {
-        0
-      } else {
-        size_bytes / document_count
-      },
+      average_document_size: size_bytes.checked_div(document_count).unwrap_or(0),
     })
   }
 

@@ -20,7 +20,7 @@ pub(super) fn split_userinfo(url: &str) -> (String, Option<String>, Option<Strin
     None => return (url.to_string(), None, None),
   };
   let authority_end = url[scheme_end..]
-    .find(|c| c == '/' || c == '?')
+    .find(['/', '?'])
     .map(|index| scheme_end + index)
     .unwrap_or(url.len());
   let authority = &url[scheme_end..authority_end];
@@ -323,5 +323,5 @@ pub(super) fn is_insert_statement(sql: &str) -> bool {
   sql
     .trim_start()
     .get(..7)
-    .map_or(false, |head| head.eq_ignore_ascii_case("INSERT "))
+    .is_some_and(|head| head.eq_ignore_ascii_case("INSERT "))
 }

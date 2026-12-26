@@ -150,7 +150,7 @@ impl OracleProvider {
         let refs: Vec<&dyn oracle::sql_type::ToSql> =
           owned.iter().map(OwnedParam::as_to_sql).collect();
 
-        let mut rows = conn.query(&sql, &refs)?;
+        let rows = conn.query(&sql, &refs)?;
         let columns: Vec<(String, OracleType)> = rows
           .column_info()
           .iter()
@@ -158,7 +158,7 @@ impl OracleProvider {
           .collect();
 
         let mut out = Vec::new();
-        while let Some(row) = rows.next() {
+        for row in rows {
           let row = row?;
           out.push(oracle_row_to_json(&row, &columns));
         }
@@ -298,7 +298,7 @@ fn oracle_fallback_json(row: &oracle::Row, index: usize) -> Value {
 // builder emits it, so the clause is dropped on the way out.
 fn strip_drop_if_exists(sql: &str) -> String {
   let trimmed = sql.trim_start();
-  let is_drop = trimmed.get(..11).map_or(false, |head| {
+  let is_drop = trimmed.get(..11).is_some_and(|head| {
     head.eq_ignore_ascii_case("DROP TABLE ") || head.eq_ignore_ascii_case("DROP INDEX ")
   });
   if !is_drop {
@@ -534,7 +534,7 @@ impl SchemaIntrospection for OracleProvider {
       storage_size_bytes: size,
       index_count: 0,
       index_size_bytes: 0,
-      average_document_size: if count > 0 { size / count } else { 0 },
+      average_document_size: size.checked_div(count).unwrap_or(0),
     })
   }
 

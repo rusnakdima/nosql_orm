@@ -381,7 +381,7 @@ fn is_tableless_drop_index(sql: &str) -> bool {
   trimmed.len() >= 11
     && trimmed
       .get(..11)
-      .map_or(false, |head| head.eq_ignore_ascii_case("DROP INDEX "))
+      .is_some_and(|head| head.eq_ignore_ascii_case("DROP INDEX "))
     && !trimmed
       .split(|c: char| c.is_whitespace())
       .any(|word| word.eq_ignore_ascii_case("ON"))
@@ -486,7 +486,7 @@ impl SchemaIntrospection for MssqlProvider {
       storage_size_bytes: size,
       index_count: 0,
       index_size_bytes: 0,
-      average_document_size: if count > 0 { size / count } else { 0 },
+      average_document_size: size.checked_div(count).unwrap_or(0),
     })
   }
 
