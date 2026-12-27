@@ -23,6 +23,11 @@ use serde_json::Value;
 // only runs it and maps rows to JSON.
 #[async_trait]
 pub trait SqlExecutor: SqlProviderHelpers + Send + Sync + Clone + 'static {
+  // Only opt in when NULL generates an id and INSERT supports RETURNING.
+  async fn generates_row_id(&self, _collection: &str) -> OrmResult<bool> {
+    Ok(false)
+  }
+
   // Run a statement that returns no rows; the value is the affected-row count.
   async fn execute(&self, sql: &str, params: Vec<Value>) -> OrmResult<u64>;
 
@@ -48,12 +53,23 @@ pub trait SqlExecutor: SqlProviderHelpers + Send + Sync + Clone + 'static {
 #[async_trait]
 impl<E: SqlExecutor> Storage for E {
   async fn insert(&self, collection: &str, mut doc: Value) -> OrmResult<Value> {
-    let id = doc
-      .get("id")
-      .and_then(|value| value.as_str())
-      .map(str::to_string)
-      .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    doc["id"] = Value::String(id.clone());
+    if !doc.is_object() {
+      return Err(OrmError::Validation("expected a SQL row object".into()));
+    }
+    let id = match doc.get("id") {
+      Some(Value::String(id)) => Some(id.clone()),
+      Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
+      None | Some(Value::Null) if self.generates_row_id(collection).await? => {
+        doc["id"] = Value::Null;
+        None
+      }
+      None | Some(Value::Null) => {
+        let id = uuid::Uuid::new_v4().to_string();
+        doc["id"] = Value::String(id.clone());
+        Some(id)
+      }
+      _ => return Err(OrmError::Validation("invalid SQL row id".into())),
+    };
 
     let columns: Vec<String> = doc
       .as_object()
@@ -68,11 +84,21 @@ impl<E: SqlExecutor> Storage for E {
       .collect();
     let refs: Vec<&str> = columns.iter().map(String::as_str).collect();
 
-    // A plain INSERT (no RETURNING) then a read-back: the read-back is the
-    // one flow all three backends share, so the document that comes back is
-    // assembled by the same code everywhere.
     let sql = self.build_insert_plain_sql(collection, &refs, &placeholders);
-    self.execute(&sql, params).await?;
+    let id = if let Some(id) = id {
+      self.execute(&sql, params).await?;
+      id
+    } else {
+      // Read the allocated key from the same statement. A separate
+      // last_insert_rowid() call could observe a concurrent writer.
+      self
+        .query(&format!("{sql} RETURNING id AS generated_id"), params)
+        .await?
+        .first()
+        .and_then(|row| row["generated_id"].as_i64())
+        .ok_or_else(|| OrmError::NotFound("Missing generated row id".into()))?
+        .to_string()
+    };
 
     self
       .find_by_id(collection, &id)

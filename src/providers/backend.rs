@@ -217,7 +217,30 @@ fn ado_value(value: &str) -> String {
   }
 }
 
+/// Open a health-check connection without creating a missing SQLite file.
+pub async fn connect_backend_for_test(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn StorageBackend>> {
+  #[cfg(feature = "sql-sqlite")]
+  if kind == BackendKind::Sqlite {
+    let path = strip_scheme(url, "sqlite://");
+    return Ok(Arc::new(crate::providers::sql::SqliteProvider::open(path, true).await?));
+  }
+  connect_backend(kind, url).await
+}
+
 pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn StorageBackend>> {
+  connect_backend_in_database(kind, url, "").await
+}
+
+/// Keep the saved URI (including its authentication database) intact. Only a
+/// database visible through that connection may override the configured one.
+pub async fn connect_backend_in_database(
+  kind: BackendKind,
+  url: &str,
+  target: &str,
+) -> OrmResult<Arc<dyn StorageBackend>> {
+  if !target.is_empty() && kind != BackendKind::Mongo {
+    return Err(OrmError::InvalidInput("Database switching requires MongoDB".into()));
+  }
   let _ = url;
   match kind {
     BackendKind::Json => {
@@ -314,7 +337,12 @@ pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn 
       #[cfg(feature = "mongo")]
       {
         let database = database_from_url(url).unwrap_or_else(|| "nosql_orm".to_string());
-        let provider = crate::providers::mongo::MongoProvider::connect(url, database).await?;
+        let switching = !target.is_empty() && target != database;
+        let selected = if switching { target } else { &database };
+        let provider = crate::providers::mongo::MongoProvider::connect(url, selected).await?;
+        if switching && !StorageBackend::list_databases(&provider).await?.iter().any(|db| db == target) {
+          return Err(OrmError::InvalidInput("Database is unavailable on this connection".into()));
+        }
         Ok(Arc::new(provider))
       }
       #[cfg(not(feature = "mongo"))]

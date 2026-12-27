@@ -160,3 +160,46 @@ async fn sqlite_list_collections_counts_the_rows() -> OrmResult<()> {
 
   Ok(())
 }
+
+#[tokio::test]
+async fn sqlite_probe_never_creates_or_changes_files() -> Result<(), Box<dyn std::error::Error>> {
+  use crate::providers::backend::{connect_backend_for_test, BackendKind};
+  let root = tempdir()?;
+  let path = root.path().join("absent/db.sqlite");
+  let url = format!("sqlite://{}", path.display());
+  assert!(connect_backend_for_test(BackendKind::Sqlite, &url).await.is_err());
+  assert!(!root.path().join("absent").exists());
+
+  let db = connect_temp(&path).await?;
+  make_table(&db, &[("id", "INTEGER")]).await?;
+  drop(db);
+  let before = std::fs::read(&path)?;
+  let probe = connect_backend_for_test(BackendKind::Sqlite, &url).await?;
+  assert!(probe.health().await?.healthy);
+  assert!(probe.execute_raw("DROP TABLE users", Vec::new()).await.is_err());
+  drop(probe);
+  assert_eq!(std::fs::read(&path)?, before);
+  std::fs::write(&path, b"not a database")?;
+  assert!(connect_backend_for_test(BackendKind::Sqlite, &url).await.is_err());
+  Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_id_respects_primary_key_type() -> OrmResult<()> {
+  let db = SqliteProvider::connect(":memory:").await?;
+  make_table(&db, &[("id", "INTEGER PRIMARY KEY"), ("name", "TEXT UNIQUE")]).await?;
+  for (doc, id) in [
+    (serde_json::json!({"name":"first"}), 1),
+    (serde_json::json!({"id":null,"name":"second"}), 2),
+    (serde_json::json!({"id":17,"name":"manual"}), 17),
+  ] {
+    let saved = db.insert("users", doc.clone()).await?;
+    assert_eq!(saved["id"], id);
+    assert_eq!(saved["name"], doc["name"]);
+  }
+  assert!(db.insert("users", serde_json::json!({"name":"first"})).await.is_err());
+  db.execute_raw("CREATE TABLE notes (id TEXT PRIMARY KEY)", vec![]).await?;
+  let saved = db.insert("notes", serde_json::json!({})).await?;
+  assert!(saved["id"].as_str().is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()));
+  Ok(())
+}

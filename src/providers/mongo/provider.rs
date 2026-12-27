@@ -28,6 +28,7 @@ use crate::providers::mongo::indexes::{build_index_keys, build_index_options};
 #[derive(Clone)]
 pub struct MongoProvider {
   db: Database,
+  admin: Database,
   // Optional 3NF contract; collections absent from it behave as before.
   structure_manifest: Arc<RwLock<Option<StructureManifest>>>,
 }
@@ -42,6 +43,7 @@ impl MongoProvider {
 
     Ok(Self {
       db: client.database(db_name.as_ref()),
+      admin: client.database("admin"),
       structure_manifest: Arc::new(RwLock::new(None)),
     })
   }
@@ -511,8 +513,8 @@ impl SchemaIntrospection for MongoProvider {
 
   async fn list_databases(&self) -> OrmResult<Vec<String>> {
     let result = self
-      .db
-      .run_command(doc! { "listDatabases": 1 }, None)
+      .admin
+      .run_command(doc! { "listDatabases": 1, "nameOnly": true, "authorizedDatabases": true }, None)
       .await?;
     let mut names = Vec::new();
     if let Some(databases) = result.get("databases").and_then(|v: &Bson| v.as_array()) {

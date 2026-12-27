@@ -295,3 +295,12 @@ async fn an_empty_etcd_endpoint_is_a_connection_error() {
   let err = connect_error(BackendKind::Etcd, "").await;
   assert!(matches!(err, OrmError::Connection(_)));
 }
+
+#[tokio::test]
+async fn selecting_a_database_cannot_redirect_a_file_backend() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("unopened.sqlite");
+  let result = connect_backend_in_database(BackendKind::Sqlite, path.to_str().unwrap(), "sales").await;
+  assert!(matches!(result, Err(OrmError::InvalidInput(_))));
+  assert!(!path.exists());
+}

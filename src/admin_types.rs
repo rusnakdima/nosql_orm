@@ -62,6 +62,46 @@ pub struct RawResult {
   pub last_insert_id: Option<u64>,
 }
 
+impl RawResult {
+  /// Project positional results for named bindings without dropping repeated labels.
+  pub fn named_rows(&self) -> Vec<serde_json::Value> {
+    use serde_json::Value;
+    let mut names = std::collections::HashSet::new();
+    let keys: Vec<_> = self
+      .columns
+      .iter()
+      .enumerate()
+      .map(|(index, column)| {
+        let base = if column.is_empty() {
+          format!("column_{}", index + 1)
+        } else {
+          column.clone()
+        };
+        let mut key = base.clone();
+        let mut suffix = 2;
+        while !names.insert(key.clone()) {
+          key = format!("{base}_{suffix}");
+          suffix += 1;
+        }
+        key
+      })
+      .collect();
+    self
+      .rows
+      .iter()
+      .map(|row| {
+        Value::Object(
+          keys
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), row.get(index).cloned().unwrap_or(Value::Null)))
+            .collect(),
+        )
+      })
+      .collect()
+  }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionHealth {
   pub healthy: bool,

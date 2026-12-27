@@ -29,8 +29,29 @@ pub struct SqliteProvider {
 
 impl SqliteProvider {
   pub async fn connect(path: impl AsRef<str>) -> OrmResult<Self> {
-    let path_str = path.as_ref().to_string();
+    Self::open(path.as_ref(), false).await
+  }
+
+  pub(crate) async fn open(path: &str, probe: bool) -> OrmResult<Self> {
+    let path_str = path.to_owned();
     let conn = tokio::task::spawn_blocking(move || {
+      if probe && path_str != ":memory:" {
+        if !Path::new(&path_str).is_file() {
+          return Err(OrmError::Connection(
+            "Choose an existing SQLite file to test the connection.".into(),
+          ));
+        }
+        // A metadata check alone races removal. Never pass CREATE to SQLite.
+        let conn = rusqlite::Connection::open_with_flags(
+          &path_str,
+          rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|_| OrmError::Connection("Cannot read the selected SQLite file.".into()))?;
+        // Opening a handle or selecting a constant does not validate the header.
+        conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
+          .map_err(|_| OrmError::Connection("Cannot read the SQLite schema.".into()))?;
+        return Ok(conn);
+      }
       if path_str != ":memory:" {
         let db_path = Path::new(&path_str);
         if let Some(parent) = db_path.parent() {
@@ -212,6 +233,23 @@ impl TableIntrospector for SqliteProvider {
 
 #[async_trait]
 impl crate::providers::sql::SqlExecutor for SqliteProvider {
+  async fn generates_row_id(&self, collection: &str) -> OrmResult<bool> {
+    // A true INTEGER PRIMARY KEY aliases rowid. Composite, DESC and
+    // WITHOUT ROWID keys have a separate primary index and cannot use NULL.
+    let table = collection.to_owned();
+    self
+      .with_connection(move |conn| {
+        conn.query_row(
+          "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1)
+           WHERE lower(name) = 'id' AND upper(type) = 'INTEGER' AND pk = 1)
+           AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE origin = 'pk')",
+          [table],
+          |row| row.get(0),
+        )
+      })
+      .await
+  }
+
   async fn execute(&self, sql: &str, params: Vec<Value>) -> OrmResult<u64> {
     let sql = sql.to_string();
     self
