@@ -233,3 +233,8 @@ required-features = ["dynamodb"]
 name = "test_elasticsearch_integration"
 path = "tests/test_elasticsearch_integration.rs"
 required-features = ["elasticsearch"]
+
+[[bin]]
+name = "forge-check-client"
+path = "src/bin/forge_check_client.rs"
+required-features = ["mongo"]

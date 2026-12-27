@@ -689,3 +689,56 @@ impl TransactionControl for MongoProvider {
     Ok(false)
   }
 }
+
+impl MongoProvider {
+  /// Inspect only the connected account, without listing users or attempting writes.
+  pub async fn public_schema_reader(&self) -> OrmResult<bool> {
+    let status = map_err_connection(self.admin.run_command(
+      doc! {"connectionStatus": 1, "showPrivileges": true}, None
+    ).await)?;
+    Ok(schema_reads_only(&status, self.db.name()))
+  }
+}
+
+fn schema_reads_only(status: &Document, database: &str) -> bool {
+  let Ok(info) = status.get_document("authInfo") else { return false };
+  let Ok(grants) = info.get_array("authenticatedUserPrivileges") else { return false };
+  let mut screens = false;
+  for grant in grants {
+    let Some(grant) = grant.as_document() else { return false };
+    let Ok(resource) = grant.get_document("resource") else { return false };
+    let Ok(collection) = resource.get_str("collection") else { return false };
+    if resource.get_str("db").ok() != Some(database)
+      || !matches!(collection, "manifests" | "models" | "screens" | "workflows" | "shells" | "widgets" | "logic" | "ui") {
+      return false;
+    }
+    let Ok(actions) = grant.get_array("actions") else { return false };
+    for action in actions {
+      match action.as_str() {
+        Some("find") => screens |= collection == "screens",
+        Some("listIndexes" | "collStats") => {}
+        _ => return false,
+      }
+    }
+  }
+  screens
+}
+
+#[cfg(test)]
+mod public_client_tests {
+  use super::*;
+  #[test]
+  fn require_scoped_schema_reads_and_reject_extra_privileges() {
+    let check = |db: &str, collection: &str, action: &str| schema_reads_only(
+      &doc! {"authInfo":{"authenticatedUserPrivileges":[
+        {"resource":{"db":"Schemas","collection":"screens"},"actions":["find"]},
+        {"resource":{"db":db,"collection":collection},"actions":[action]}
+      ]}}, "Schemas");
+    assert!(check("Schemas","models","find"));
+    assert!(!check("Schemas","screens","update"));
+    assert!(!check("Schemas","users","find"));
+    assert!(!check("Schemas","","find"));
+    assert!(!check("admin","screens","find"));
+    assert!(!schema_reads_only(&doc!{}, "Schemas"));
+  }
+}
