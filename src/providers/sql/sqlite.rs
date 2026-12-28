@@ -48,7 +48,8 @@ impl SqliteProvider {
         )
         .map_err(|_| OrmError::Connection("Cannot read the selected SQLite file.".into()))?;
         // Opening a handle or selecting a constant does not validate the header.
-        conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
+        conn
+          .query_row("PRAGMA schema_version", [], |_| Ok(()))
           .map_err(|_| OrmError::Connection("Cannot read the SQLite schema.".into()))?;
         return Ok(conn);
       }

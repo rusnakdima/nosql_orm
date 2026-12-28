@@ -109,17 +109,17 @@ async fn insert_many_chunked_with_no_failures_is_all_success() {
 
 #[test]
 fn batch_result_absorb_shifts_indices_by_offset() {
-  let mut merged = BatchResult::default();
-  merged.succeeded = 1;
-
-  let mut chunk = BatchResult::default();
-  chunk.succeeded = 2;
-  chunk
-    .failed
-    .push((0, OrmError::Duplicate("row".to_string())));
-  chunk
-    .failed
-    .push((1, OrmError::InvalidInput("bad".to_string())));
+  let mut merged = BatchResult {
+    succeeded: 1,
+    ..Default::default()
+  };
+  let chunk = BatchResult {
+    succeeded: 2,
+    failed: vec![
+      (0, OrmError::Duplicate("row".to_string())),
+      (1, OrmError::InvalidInput("bad".to_string())),
+    ],
+  };
 
   merged.absorb(chunk, 4);
 

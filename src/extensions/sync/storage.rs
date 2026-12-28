@@ -232,7 +232,12 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
     self.local.find_all(self.outbox()).await
   }
 
-  pub(super) async fn apply_remote(&self, remote: &R, collection: &str, id: &str) -> OrmResult<bool> {
+  pub(super) async fn apply_remote(
+    &self,
+    remote: &R,
+    collection: &str,
+    id: &str,
+  ) -> OrmResult<bool> {
     ProviderSync::sync_entity(remote, &self.local, collection, id, self.sync_options()).await
   }
 }

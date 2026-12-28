@@ -257,6 +257,7 @@ where
 // The honest answer from a provider that has no transactions: every entry
 // point fails with NotSupported, and a forged id can neither commit nor
 // roll anything back.
+#[cfg(any(feature = "mongo", feature = "redis"))]
 async fn assert_no_transaction_surface<P>(provider: &P) -> OrmResult<()>
 where
   P: Storage + TransactionControl,

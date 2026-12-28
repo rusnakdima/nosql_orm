@@ -126,7 +126,9 @@ impl<L: Storage, R: Storage> SyncStorage<L, R> {
     if !tombstones.is_older_than(collection, record_id, timestamp) {
       return Ok(());
     }
-    self.clear_tombstones(tombstones, collection, record_id).await
+    self
+      .clear_tombstones(tombstones, collection, record_id)
+      .await
   }
 
   pub(super) async fn clear_tombstones(
