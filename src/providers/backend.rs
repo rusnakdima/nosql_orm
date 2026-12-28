@@ -176,13 +176,26 @@ impl BackendKind {
         )
       }
       _ => {
-        let mut address = String::from(self.scheme());
+        let host = host_or_localhost(parts);
+        // SRV discovers the replica set and ports through DNS.
+        let srv = self == Self::Mongo
+          && (host.starts_with("mongodb+srv://")
+            || (parts.port.is_none() && host.ends_with(".mongodb.net") && !host.contains("://")));
+        let mut address = String::from(if srv { "mongodb+srv://" } else { self.scheme() });
         if let Some(credentials) = split_user_password(parts) {
           address.push_str(&credentials);
           address.push('@');
         }
-        address.push_str(host_or_localhost(parts));
-        let port = parts.port.or(self.default_port());
+        if srv {
+          address.push_str(
+            host
+              .trim_start_matches("mongodb+srv://")
+              .trim_end_matches('/'),
+          );
+        } else {
+          address.push_str(host);
+        }
+        let port = parts.port.or(self.default_port()).filter(|_| !srv);
         if let Some(port) = port {
           address.push(':');
           address.push_str(&port.to_string());

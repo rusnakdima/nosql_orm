@@ -300,7 +300,32 @@ async fn an_empty_etcd_endpoint_is_a_connection_error() {
 async fn selecting_a_database_cannot_redirect_a_file_backend() {
   let dir = tempfile::tempdir().unwrap();
   let path = dir.path().join("unopened.sqlite");
-  let result = connect_backend_in_database(BackendKind::Sqlite, path.to_str().unwrap(), "sales").await;
+  let result =
+    connect_backend_in_database(BackendKind::Sqlite, path.to_str().unwrap(), "sales").await;
   assert!(matches!(result, Err(OrmError::InvalidInput(_))));
   assert!(!path.exists());
+}
+
+#[test]
+fn mongo_srv_uses_dns_ports_and_direct_connections_keep_their_port() {
+  let mut parts = ConnectionParts {
+    host: "mongodb+srv://test.example.org".into(),
+    port: Some(27017),
+    database: "orders".into(),
+    ..Default::default()
+  };
+  assert_eq!(
+    BackendKind::Mongo.address(&parts),
+    "mongodb+srv://test.example.org/orders"
+  );
+  parts.host = "test.mongodb.net".into();
+  assert_eq!(
+    BackendKind::Mongo.address(&parts),
+    "mongodb://test.mongodb.net:27017/orders"
+  );
+  parts.port = None;
+  assert_eq!(
+    BackendKind::Mongo.address(&parts),
+    "mongodb+srv://test.mongodb.net/orders"
+  );
 }
