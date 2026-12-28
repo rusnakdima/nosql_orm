@@ -1,5 +1,5 @@
 // Release preflight. Never log driver errors, credentials or principal names.
-use nosql_orm::providers::mongo::MongoProvider;
+use nosql_orm::providers::mongo::{MongoProvider, PublicReaderStatus::*};
 use std::{env, process::ExitCode};
 
 #[tokio::main]
@@ -16,15 +16,15 @@ async fn main() -> ExitCode {
     eprintln!("Invalid Atlas connection configuration");
     return ExitCode::FAILURE;
   };
-  match db.public_schema_reader().await {
-    Ok(true) => ExitCode::SUCCESS,
-    Ok(false) => {
-      eprintln!("Account is not restricted to public schema reads. Release blocked.");
-      ExitCode::FAILURE
-    }
-    Err(_) => {
-      eprintln!("Unable to verify effective Atlas privileges. Release blocked.");
-      ExitCode::FAILURE
-    }
-  }
+  let reason = match db.public_reader_status().await {
+    Ok(Ready) => return ExitCode::SUCCESS,
+    Ok(WriteAccess) => "Atlas account has write or deletion privileges",
+    Ok(OutsideScope) => "Atlas privileges extend beyond the eight schema collections",
+    Ok(ExcessActions) => "Atlas privileges include unsupported actions",
+    Ok(MissingRead) => "Atlas reader lacks find on one or more required schema collections",
+    Ok(Unverifiable) => "Atlas did not return a usable privilege list",
+    Err(_) => "Unable to verify effective Atlas privileges",
+  };
+  eprintln!("{reason}. Release blocked. Configure FORGE_PUBLIC_HUB_URI with a scoped reader.");
+  ExitCode::FAILURE
 }

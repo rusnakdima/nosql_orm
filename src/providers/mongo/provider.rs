@@ -696,22 +696,43 @@ impl TransactionControl for MongoProvider {
 impl MongoProvider {
   /// Inspect only the connected account, without listing users or attempting writes.
   pub async fn public_schema_reader(&self) -> OrmResult<bool> {
+    Ok(self.public_reader_status().await? == PublicReaderStatus::Ready)
+  }
+
+  /// Report only fixed categories, never account or resource names.
+  pub async fn public_reader_status(&self) -> OrmResult<PublicReaderStatus> {
     let status = map_err_connection(
       self
         .admin
         .run_command(doc! {"connectionStatus": 1, "showPrivileges": true}, None)
         .await,
     )?;
-    Ok(schema_reads_only(&status, self.db.name()))
+    Ok(reader_status(&status, self.db.name()))
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicReaderStatus {
+  Ready,
+  Unverifiable,
+  MissingRead,
+  OutsideScope,
+  ExcessActions,
+  WriteAccess,
+}
+
+#[cfg(test)]
 fn schema_reads_only(status: &Document, database: &str) -> bool {
+  reader_status(status, database) == PublicReaderStatus::Ready
+}
+
+fn reader_status(status: &Document, database: &str) -> PublicReaderStatus {
+  use PublicReaderStatus::*;
   let Ok(info) = status.get_document("authInfo") else {
-    return false;
+    return Unverifiable;
   };
   let Ok(grants) = info.get_array("authenticatedUserPrivileges") else {
-    return false;
+    return Unverifiable;
   };
   // Forge reads the seven schema collections and the shared catalogue.
   // Require all eight even when a collection is currently empty.
@@ -726,36 +747,48 @@ fn schema_reads_only(status: &Document, database: &str) -> bool {
     "content_modules",
   ]);
   let allowed = missing.clone();
+  let mut outside_scope = false;
+  let mut excess_actions = false;
   for grant in grants {
     let Some(grant) = grant.as_document() else {
-      return false;
+      return Unverifiable;
     };
     let Ok(resource) = grant.get_document("resource") else {
-      return false;
+      return Unverifiable;
     };
-    let Ok(collection) = resource.get_str("collection") else {
-      return false;
-    };
-    if resource.get_str("db").ok() != Some(database)
-      || resource.len() != 2
-      || !allowed.contains(collection)
-    {
-      return false;
-    }
+    let collection = resource.get_str("collection").ok();
+    let scoped = resource.get_str("db").ok() == Some(database)
+      && resource.len() == 2
+      && collection.is_some_and(|name| allowed.contains(name));
+    outside_scope |= !scoped;
     let Ok(actions) = grant.get_array("actions") else {
-      return false;
+      return Unverifiable;
     };
     for action in actions {
       match action.as_str() {
+        Some("insert" | "update" | "remove" | "dropCollection" | "dropDatabase") => {
+          return WriteAccess
+        }
         Some("find") => {
-          missing.remove(collection);
+          if let Some(name) = collection.filter(|_| scoped) {
+            missing.remove(name);
+          }
         }
         Some("listIndexes" | "collStats") => {}
-        _ => return false,
+        Some(_) => excess_actions = true,
+        None => return Unverifiable,
       }
     }
   }
-  missing.is_empty()
+  if outside_scope {
+    OutsideScope
+  } else if excess_actions {
+    ExcessActions
+  } else if !missing.is_empty() {
+    MissingRead
+  } else {
+    Ready
+  }
 }
 
 #[cfg(test)]
@@ -818,5 +851,39 @@ mod public_client_tests {
     assert!(!check("Schemas", "", "find"));
     assert!(!check("admin", "screens", "find"));
     assert!(!schema_reads_only(&doc! {}, "Schemas"));
+  }
+
+  #[test]
+  fn diagnose_without_disclosing_grants() {
+    use PublicReaderStatus::*;
+    let mut status = grants();
+    assert_eq!(reader_status(&status, "Schemas"), Ready);
+    assert_eq!(reader_status(&doc! {}, "Schemas"), Unverifiable);
+    assert_eq!(reader_status(&status, "Other"), OutsideScope);
+    status
+      .get_document_mut("authInfo")
+      .unwrap()
+      .get_array_mut("authenticatedUserPrivileges")
+      .unwrap()
+      .pop();
+    assert_eq!(reader_status(&status, "Schemas"), MissingRead);
+    for (action, expected) in [
+      ("createIndex", ExcessActions),
+      ("remove", WriteAccess),
+      ("dropDatabase", WriteAccess),
+      ("update", WriteAccess),
+      ("insert", WriteAccess),
+    ] {
+      let mut status = grants();
+      status
+        .get_document_mut("authInfo")
+        .unwrap()
+        .get_array_mut("authenticatedUserPrivileges")
+        .unwrap()
+        .push(Bson::Document(
+          doc! {"resource":{"db":"Schemas","collection":"screens"},"actions":[action]},
+        ));
+      assert_eq!(reader_status(&status, "Schemas"), expected);
+    }
   }
 }
