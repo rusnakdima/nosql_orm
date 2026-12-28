@@ -703,37 +703,69 @@ impl MongoProvider {
 fn schema_reads_only(status: &Document, database: &str) -> bool {
   let Ok(info) = status.get_document("authInfo") else { return false };
   let Ok(grants) = info.get_array("authenticatedUserPrivileges") else { return false };
-  let mut screens = false;
+  // Forge reads the seven schema collections and the shared catalogue.
+  // Require all eight even when a collection is currently empty.
+  let mut missing = std::collections::BTreeSet::from([
+    "manifest", "models", "screens", "workflows", "shells", "layouts", "widgets",
+    "content_modules",
+  ]);
+  let allowed = missing.clone();
   for grant in grants {
     let Some(grant) = grant.as_document() else { return false };
     let Ok(resource) = grant.get_document("resource") else { return false };
     let Ok(collection) = resource.get_str("collection") else { return false };
     if resource.get_str("db").ok() != Some(database)
-      || !matches!(collection, "manifests" | "models" | "screens" | "workflows" | "shells" | "widgets" | "logic" | "ui") {
+      || resource.len() != 2 || !allowed.contains(collection) {
       return false;
     }
     let Ok(actions) = grant.get_array("actions") else { return false };
     for action in actions {
       match action.as_str() {
-        Some("find") => screens |= collection == "screens",
+        Some("find") => { missing.remove(collection); }
         Some("listIndexes" | "collStats") => {}
         _ => return false,
       }
     }
   }
-  screens
+  missing.is_empty()
 }
 
 #[cfg(test)]
 mod public_client_tests {
   use super::*;
+  fn grants() -> Document {
+    let resources = [
+      "manifest", "models", "screens", "workflows", "shells", "layouts", "widgets",
+      "content_modules",
+    ];
+    let privileges: Vec<_> = resources.iter().map(|&name| {
+      doc! {"resource":{"db":"Schemas","collection":name},"actions":["find"]}
+    }).collect();
+    doc! {"authInfo":{"authenticatedUserPrivileges":privileges}}
+  }
+
+  #[test]
+  fn require_every_release_collection() {
+    assert!(schema_reads_only(&grants(), "Schemas"));
+    for index in 0..8 {
+      let mut status = grants();
+      status.get_document_mut("authInfo").unwrap()
+        .get_array_mut("authenticatedUserPrivileges").unwrap().remove(index);
+      assert!(!schema_reads_only(&status, "Schemas"));
+    }
+  }
+
   #[test]
   fn require_scoped_schema_reads_and_reject_extra_privileges() {
-    let check = |db: &str, collection: &str, action: &str| schema_reads_only(
-      &doc! {"authInfo":{"authenticatedUserPrivileges":[
-        {"resource":{"db":"Schemas","collection":"screens"},"actions":["find"]},
-        {"resource":{"db":db,"collection":collection},"actions":[action]}
-      ]}}, "Schemas");
+    let check = |db: &str, collection: &str, action: &str| {
+      let mut status = grants();
+      status.get_document_mut("authInfo").unwrap()
+        .get_array_mut("authenticatedUserPrivileges").unwrap()
+        .push(Bson::Document(doc! {"resource":{"db":db,"collection":collection},"actions":[action]}));
+      schema_reads_only(&status, "Schemas")
+    };
+    assert!(!check("Schemas", "manifests", "find"));
+    assert!(!check("Schemas", "content_modules", "insert"));
     assert!(check("Schemas","models","find"));
     assert!(!check("Schemas","screens","update"));
     assert!(!check("Schemas","users","find"));
