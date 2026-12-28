@@ -14,6 +14,16 @@ fn ip(address: &str) -> IpAddr {
   address.parse().expect("test address")
 }
 
+#[test]
+fn android_link_resolvers_preserve_order_and_allow_legacy_fallback() {
+  use super::platform::link_dns_servers;
+  assert_eq!(
+    link_dns_servers("10.0.2.3,invalid,2001:db8::1,10.0.2.3"),
+    vec![ip("10.0.2.3"), ip("2001:db8::1")]
+  );
+  assert!(link_dns_servers("0.0.0.0,,::,bad").is_empty());
+}
+
 // A DNS name in wire form.
 fn name(labels: &[&str]) -> Vec<u8> {
   let mut bytes = Vec::new();

@@ -53,6 +53,13 @@ pub(crate) fn system_resolver_available(conf: &Path) -> bool {
 // restricted while `dhcp.*` and `net.<iface>.dns*` are readable). No DNS
 // server is a valid answer here - the caller decides what to do without one.
 fn platform_dns_servers() -> Vec<IpAddr> {
+  #[cfg(target_os = "android")]
+  if let Ok(link) = std::env::var("NOSQL_ORM_ANDROID_DNS") {
+    let servers = link_dns_servers(&link);
+    if !servers.is_empty() {
+      return servers;
+    }
+  }
   let output = match Command::new("getprop").output() {
     Ok(output) if output.status.success() => output,
     _ => return Vec::new(),
@@ -64,6 +71,17 @@ fn platform_dns_servers() -> Vec<IpAddr> {
     "[nosql_orm] mongo: {} DNS server(s) discovered from platform properties",
     servers.len()
   );
+  servers
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn link_dns_servers(link: &str) -> Vec<IpAddr> {
+  let mut servers = Vec::new();
+  for address in link.split(',').filter_map(|s| s.parse::<IpAddr>().ok()) {
+    if !address.is_unspecified() && !servers.contains(&address) {
+      servers.push(address);
+    }
+  }
   servers
 }
 
