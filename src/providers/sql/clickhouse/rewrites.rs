@@ -244,6 +244,16 @@ pub(super) fn rewrite_create_table(sql: &str) -> Option<String> {
   };
   let open = rest.find(" (")?;
   let table = &rest[..open];
+  // A native ENGINE clause can include more parentheses (e.g. tuple()).
+  // Leave its columns, engine and ordering untouched.
+  for tail in rest.split(')').skip(1) {
+    let tail = tail.trim_start();
+    if tail.get(..6).is_some_and(|word| word.eq_ignore_ascii_case("ENGINE")) {
+      let engine = tail[6..].trim_start().trim_start_matches('=').trim();
+      return engine.eq_ignore_ascii_case("MergeTree")
+        .then(|| format!("{} ORDER BY tuple()", sql.trim_end()));
+    }
+  }
   let close = rest.rfind(')')?;
   if close < open {
     return None;

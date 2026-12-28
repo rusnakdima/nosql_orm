@@ -156,42 +156,36 @@ fn determine_index_type(indexdef: &str) -> String {
 #[async_trait]
 impl crate::providers::sql::SqlExecutor for PostgresProvider {
   async fn execute(&self, sql: &str, params: Vec<Value>) -> OrmResult<u64> {
-    let owned: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-      params.iter().map(to_postgres_param).collect();
-    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = owned
-      .iter()
-      .map(|param| param.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
-      .collect();
-
-    // Use transaction connection if active, otherwise pool
-    let tx_guard = self.tx_connection.lock().await;
-    if let Some(client) = tx_guard.as_ref() {
-      Ok(map_err_query(client.execute(sql, &refs).await)?)
+    let guard = self.tx_connection.lock().await;
+    let pooled;
+    let client = if let Some(tx) = guard.as_ref() {
+      tx
     } else {
-      drop(tx_guard);
-      let client = map_err_connection(self.pool.get().await)?;
-      Ok(map_err_query(client.execute(sql, &refs).await)?)
-    }
+      drop(guard);
+      pooled = map_err_connection(self.pool.get().await)?;
+      &pooled
+    };
+    let statement = map_err_query(client.prepare_cached(sql).await)?;
+    let owned = bind_params(&statement, &params)?;
+    let refs = param_refs(&owned);
+    map_err_query(client.execute(&statement, &refs).await)
   }
 
   async fn query(&self, sql: &str, params: Vec<Value>) -> OrmResult<Vec<Value>> {
-    let owned: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-      params.iter().map(to_postgres_param).collect();
-    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = owned
-      .iter()
-      .map(|param| param.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
-      .collect();
-
-    let tx_guard = self.tx_connection.lock().await;
-    if let Some(client) = tx_guard.as_ref() {
-      let rows = map_err_query(client.query(sql, &refs).await)?;
-      Ok(rows.iter().map(row::row_to_json_postgres).collect())
+    let guard = self.tx_connection.lock().await;
+    let pooled;
+    let client = if let Some(tx) = guard.as_ref() {
+      tx
     } else {
-      drop(tx_guard);
-      let client = map_err_connection(self.pool.get().await)?;
-      let rows = map_err_query(client.query(sql, &refs).await)?;
-      Ok(rows.iter().map(row::row_to_json_postgres).collect())
-    }
+      drop(guard);
+      pooled = map_err_connection(self.pool.get().await)?;
+      &pooled
+    };
+    let statement = map_err_query(client.prepare_cached(sql).await)?;
+    let owned = bind_params(&statement, &params)?;
+    let refs = param_refs(&owned);
+    let rows = map_err_query(client.query(&statement, &refs).await)?;
+    Ok(rows.iter().map(row::row_to_json_postgres).collect())
   }
 
   async fn list_indexes_for(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {
@@ -367,6 +361,50 @@ impl SchemaIntrospection for PostgresProvider {
   }
 }
 
+type PgParam = Box<dyn tokio_postgres::types::ToSql + Sync + Send>;
+
+fn param_refs(params: &[PgParam]) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+  params.iter().map(|p| p.as_ref() as _).collect()
+}
+
+fn bind_params(statement: &tokio_postgres::Statement, params: &[Value]) -> OrmResult<Vec<PgParam>> {
+  if statement.params().len() != params.len() {
+    return Err(OrmError::Query(
+      "PostgreSQL parameter count mismatch".into(),
+    ));
+  }
+  params
+    .iter()
+    .zip(statement.params())
+    .map(|(value, ty)| typed_param(value, ty))
+    .collect()
+}
+
+// A JSON integer has no width and record identifiers can arrive as text.
+// Bind against the server's declared type, rejecting overflow before execution.
+fn typed_param(value: &Value, ty: &tokio_postgres::types::Type) -> OrmResult<PgParam> {
+  use tokio_postgres::types::Type;
+  fn integer<T: std::str::FromStr>(value: &Value) -> OrmResult<Option<T>> {
+    if value.is_null() {
+      return Ok(None);
+    }
+    let text = value
+      .as_str()
+      .map(str::to_owned)
+      .unwrap_or_else(|| value.to_string());
+    text
+      .parse()
+      .map(Some)
+      .map_err(|_| OrmError::Query("Invalid or out-of-range PostgreSQL integer".into()))
+  }
+  Ok(match *ty {
+    Type::INT2 => Box::new(integer::<i16>(value)?),
+    Type::INT4 => Box::new(integer::<i32>(value)?),
+    Type::INT8 => Box::new(integer::<i64>(value)?),
+    _ => to_postgres_param(value),
+  })
+}
+
 fn to_postgres_param(value: &Value) -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
   match value {
     // NULL must bind as NULL; an empty string is a value, not the absence of one.
@@ -396,10 +434,13 @@ fn to_postgres_param(value: &Value) -> Box<dyn tokio_postgres::types::ToSql + Sy
 async fn execute_raw_on_postgres(
   client: &tokio_postgres::Client,
   query: &str,
-  param_refs: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+  params: &[Value],
 ) -> OrmResult<RawResult> {
+  let statement = map_err_query(client.prepare(query).await)?;
+  let owned = bind_params(&statement, params)?;
+  let param_refs = param_refs(&owned);
   if statement_kind(query) == StatementKind::Write {
-    let affected_rows = map_err_query(client.execute(query, param_refs).await)?;
+    let affected_rows = map_err_query(client.execute(&statement, &param_refs).await)?;
     return Ok(RawResult {
       columns: vec![],
       rows: vec![],
@@ -408,7 +449,7 @@ async fn execute_raw_on_postgres(
     });
   }
 
-  let rows = map_err_query(client.query(query, param_refs).await)?;
+  let rows = map_err_query(client.query(&statement, &param_refs).await)?;
 
   let columns: Vec<String> = rows
     .first()
@@ -437,24 +478,15 @@ async fn execute_raw_on_postgres(
 #[async_trait]
 impl AdminCommands for PostgresProvider {
   async fn execute_raw(&self, query: &str, params: Vec<Value>) -> OrmResult<RawResult> {
-    // The boxed parameters own the values; the references borrow from them
-    // for the duration of the call. Nothing is leaked.
-    let owned_params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-      params.iter().map(to_postgres_param).collect();
-    let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = owned_params
-      .iter()
-      .map(|param| param.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
-      .collect();
-
     // Inside a transaction the raw statement must run on the transaction's
     // connection, or a rollback would silently keep its effects.
     let tx_guard = self.tx_connection.lock().await;
     if let Some(client) = tx_guard.as_ref() {
-      return execute_raw_on_postgres(client, query, &param_refs).await;
+      return execute_raw_on_postgres(client, query, &params).await;
     }
     drop(tx_guard);
     let client = map_err_connection(self.pool.get().await)?;
-    execute_raw_on_postgres(&client, query, &param_refs).await
+    execute_raw_on_postgres(&client, query, &params).await
   }
 
   async fn create_collection(
@@ -608,5 +640,24 @@ impl SavepointControl for PostgresProvider {
       OrmError::Transaction(format!("rollback to savepoint {} failed: {}", name, e))
     })?;
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod binding_tests {
+  use super::*;
+  use tokio_postgres::types::Type;
+
+  #[test]
+  fn integer_parameters_respect_width_and_accept_text_ids_and_nulls() {
+    for kind in [Type::INT2, Type::INT4, Type::INT8] {
+      for value in [Value::from(72), Value::from("72"), Value::Null] {
+        let param = typed_param(&value, &kind).unwrap();
+        assert!(param.to_sql_checked(&kind, &mut Default::default()).is_ok());
+      }
+    }
+    assert!(typed_param(&Value::from(32768), &Type::INT2).is_err());
+    assert!(typed_param(&Value::from("2147483648"), &Type::INT4).is_err());
+    assert!(typed_param(&Value::from(1.2), &Type::INT8).is_err());
   }
 }

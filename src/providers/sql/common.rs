@@ -102,17 +102,24 @@ pub trait SqlProviderHelpers {
     id_param_index: usize,
   ) -> String {
     format!(
-      "UPDATE {} SET {} WHERE id = {}",
+      "UPDATE {} SET {} WHERE {} = {}",
       self.quote_identifier(collection),
       set_clauses.join(", "),
+      self.row_id_column(),
       self.placeholder(id_param_index)
     )
   }
 
+  // Most providers use an unquoted key. Oracle creates a case-sensitive "id".
+  fn row_id_column(&self) -> &str {
+    "id"
+  }
+
   fn build_select_by_id_sql(&self, collection: &str) -> String {
     format!(
-      "SELECT * FROM {} WHERE id = {}",
+      "SELECT * FROM {} WHERE {} = {}",
       self.quote_identifier(collection),
+      self.row_id_column(),
       self.placeholder(0)
     )
   }
@@ -127,9 +134,10 @@ pub trait SqlProviderHelpers {
 
   fn build_update_by_id_sql(&self, collection: &str, set_clauses: &[String]) -> String {
     format!(
-      "UPDATE {} SET {} WHERE id = {}{}",
+      "UPDATE {} SET {} WHERE {} = {}{}",
       self.quote_identifier(collection),
       set_clauses.join(", "),
+      self.row_id_column(),
       self.placeholder(0),
       self.returning_clause()
     )
@@ -145,8 +153,9 @@ pub trait SqlProviderHelpers {
 
   fn build_delete_by_id_sql(&self, collection: &str) -> String {
     format!(
-      "DELETE FROM {} WHERE id = {}",
+      "DELETE FROM {} WHERE {} = {}",
       self.quote_identifier(collection),
+      self.row_id_column(),
       self.placeholder(0)
     )
   }

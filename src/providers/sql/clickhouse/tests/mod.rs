@@ -140,3 +140,9 @@ fn json_document_accepts_row_objects_too() {
 fn an_empty_response_is_reported_instead_of_guessed() {
   assert!(parse_json_document(b"").is_err());
 }
+
+#[test]
+fn native_engine_and_order_are_not_rewritten() {
+  let sql = "CREATE TABLE sample (id Int32) ENGINE=MergeTree ORDER BY tuple()";
+  assert_eq!(rewrite_create_table(sql), None);
+}

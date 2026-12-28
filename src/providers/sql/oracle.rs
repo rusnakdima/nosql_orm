@@ -317,6 +317,10 @@ fn strip_drop_if_exists(sql: &str) -> String {
 }
 
 impl SqlProviderHelpers for OracleProvider {
+  fn row_id_column(&self) -> &str {
+    r#""id""#
+  }
+
   fn dialect(&self) -> SqlDialect {
     self.dialect
   }
