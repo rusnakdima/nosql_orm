@@ -12,6 +12,7 @@ use crate::utils::{compare_values, generate_id, get_document_id_string};
 #[async_trait]
 impl Storage for JsonProvider {
   async fn insert(&self, collection: &str, mut doc: Value) -> OrmResult<Value> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
 
     if doc
@@ -26,18 +27,19 @@ impl Storage for JsonProvider {
     // manifest entry take the exact same path as before.
     self.validate_manifest_write(collection, &doc, None).await?;
 
-    let mut w = self.cache.write().await;
-    let records = w.entry(collection.to_string()).or_default();
-
-    let id = get_document_id_string(&doc)?;
-    if records.iter().any(|r| Self::id_of(r) == Some(&id)) {
-      return Err(OrmError::Duplicate(format!("id={}", id)));
-    }
-    records.push(doc.clone());
-    drop(w);
-
-    self.flush(collection).await?;
-    Ok(doc)
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Err(OrmError::NotFound(collection.into()));
+        };
+        let id = get_document_id_string(&doc)?;
+        if records.iter().any(|r| Self::id_of(r) == Some(&id)) {
+          return Err(OrmError::Duplicate(format!("id={}", id)));
+        }
+        records.push(doc.clone());
+        Ok((doc, true))
+      })
+      .await
   }
 
   async fn find_by_id(&self, collection: &str, id: &str) -> OrmResult<Option<Value>> {
@@ -96,6 +98,7 @@ impl Storage for JsonProvider {
   }
 
   async fn update(&self, collection: &str, id: &str, mut doc: Value) -> OrmResult<Value> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
 
     let inc_result: Option<Value> = {
@@ -150,26 +153,27 @@ impl Storage for JsonProvider {
       .validate_manifest_write(collection, &candidate, Some(id))
       .await?;
 
-    let mut w = self.cache.write().await;
-    let records = w
-      .get_mut(collection)
-      .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Err(OrmError::NotFound(collection.into()));
+        };
+        let pos = records
+          .iter()
+          .position(|r| Self::id_of(r) == Some(id))
+          .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
 
-    let pos = records
-      .iter()
-      .position(|r| Self::id_of(r) == Some(id))
-      .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
-
-    if let Value::Object(ref mut obj) = doc {
-      obj.insert("id".to_string(), json!(id));
-    }
-    records[pos] = doc.clone();
-    drop(w);
-    self.flush(collection).await?;
-    Ok(doc)
+        if let Value::Object(ref mut obj) = doc {
+          obj.insert("id".to_string(), json!(id));
+        }
+        records[pos] = doc.clone();
+        Ok((doc, true))
+      })
+      .await
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
 
     // Build the prospective document under a short read lock, then validate it
@@ -193,37 +197,35 @@ impl Storage for JsonProvider {
       .validate_manifest_write(collection, &updated, Some(id))
       .await?;
 
-    let mut w = self.cache.write().await;
-    let records = w
-      .get_mut(collection)
-      .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
-    let pos = records
-      .iter()
-      .position(|r| Self::id_of(r) == Some(id))
-      .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
-    records[pos] = updated.clone();
-    drop(w);
-    self.flush(collection).await?;
-    Ok(updated)
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Err(OrmError::NotFound(collection.into()));
+        };
+        let pos = records
+          .iter()
+          .position(|r| Self::id_of(r) == Some(id))
+          .ok_or_else(|| OrmError::NotFound(format!("{}/{}", collection, id)))?;
+        records[pos] = updated.clone();
+        Ok((updated, true))
+      })
+      .await
   }
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
-    let mut w = self.cache.write().await;
-    let records = match w.get_mut(collection) {
-      Some(r) => r,
-      None => return Ok(false),
-    };
-
-    let before = records.len();
-    records.retain(|r| Self::id_of(r) != Some(id));
-    let removed = records.len() < before;
-    drop(w);
-
-    if removed {
-      self.flush(collection).await?;
-    }
-    Ok(removed)
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Ok((false, false));
+        };
+        let before = records.len();
+        records.retain(|r| Self::id_of(r) != Some(id));
+        let removed = records.len() < before;
+        Ok((removed, removed))
+      })
+      .await
   }
 
   async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64> {
@@ -247,52 +249,47 @@ impl Storage for JsonProvider {
     filter: Option<Filter>,
     updates: Value,
   ) -> OrmResult<usize> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
-    let mut w = self.cache.write().await;
-    // An absent collection has nothing to update: 0, not NotFound.
-    let Some(records) = w.get_mut(collection) else {
-      return Ok(0);
-    };
-
-    let mut count = 0;
-    for record in records.iter_mut() {
-      if filter.as_ref().is_none_or(|f| f.matches(record)) {
-        if let (Value::Object(base), Value::Object(patch)) = (record, &updates) {
-          for (k, v) in patch {
-            base.insert(k.clone(), v.clone());
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Ok((0, false));
+        };
+        let mut count = 0;
+        for record in records.iter_mut() {
+          if filter.as_ref().is_none_or(|f| f.matches(record)) {
+            if let (Value::Object(base), Value::Object(patch)) = (record, &updates) {
+              for (k, v) in patch {
+                base.insert(k.clone(), v.clone());
+              }
+            }
+            count += 1;
           }
         }
-        count += 1;
-      }
-    }
-    drop(w);
-
-    if count > 0 {
-      self.flush(collection).await?;
-    }
-    Ok(count)
+        Ok((count, count > 0))
+      })
+      .await
   }
 
   async fn delete_many(&self, collection: &str, filter: Option<Filter>) -> OrmResult<usize> {
+    let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
-    let mut w = self.cache.write().await;
-    let records = match w.get_mut(collection) {
-      Some(r) => r,
-      None => return Ok(0),
-    };
-
-    let before = records.len();
-    records.retain(|r| filter.as_ref().is_some_and(|f| !f.matches(r)));
-    let deleted = before - records.len();
-    drop(w);
-
-    if deleted > 0 {
-      self.flush(collection).await?;
-    }
-    Ok(deleted)
+    self
+      .commit_records(collection, guard, |records| {
+        let Some(records) = records else {
+          return Ok((0, false));
+        };
+        let before = records.len();
+        records.retain(|r| filter.as_ref().is_some_and(|f| !f.matches(r)));
+        let deleted = before - records.len();
+        Ok((deleted, deleted > 0))
+      })
+      .await
   }
 
   async fn create_index(&self, collection: &str, index: &NosqlIndex) -> OrmResult<()> {
+    let _permit = self.write_permit().await?;
     validate_collection_name(collection)?;
     let name = index.resolved_name(collection);
     let info = IndexInfo {
@@ -313,6 +310,7 @@ impl Storage for JsonProvider {
   }
 
   async fn drop_index(&self, collection: &str, index_name: &str) -> OrmResult<()> {
+    let _permit = self.write_permit().await?;
     validate_collection_name(collection)?;
     {
       let mut indexes = self.indexes.write().await;

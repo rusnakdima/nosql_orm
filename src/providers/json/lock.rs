@@ -29,8 +29,29 @@ static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Weak<RootLock>>>> =
 // One held lock: the registry keeps a weak handle, every provider a strong one.
 pub(super) struct RootLock {
   key: PathBuf,
+  // Separate opens can overlap in one process. Give them one record view
+  // and one set of writer locks. The shell's long-lived store guard alone
+  // must not keep a discarded cache alive.
+  cache: Mutex<Weak<super::provider::Records>>,
+  pub(super) writes: super::provider::WriteLocks,
+  pub(super) snapshot_gate: Arc<tokio::sync::RwLock<()>>,
   // Held open for the lock's lifetime; closing the file releases the lock.
   _file: File,
+}
+
+impl RootLock {
+  pub(super) fn records(&self) -> super::provider::Store {
+    let mut slot = self
+      .cache
+      .lock()
+      .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(cache) = slot.upgrade() {
+      return cache;
+    }
+    let cache = super::provider::Store::default();
+    *slot = Arc::downgrade(&cache);
+    cache
+  }
 }
 
 impl Drop for RootLock {
@@ -185,6 +206,9 @@ pub(super) fn acquire(root: &Path) -> OrmResult<Arc<RootLock>> {
 
   let lock = Arc::new(RootLock {
     key: key.clone(),
+    cache: Mutex::default(),
+    writes: Default::default(),
+    snapshot_gate: Default::default(),
     _file: file,
   });
   registry.insert(key, Arc::downgrade(&lock));

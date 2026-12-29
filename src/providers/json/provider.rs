@@ -11,7 +11,18 @@ use crate::structure::{
   blocking_violations, validate_records, StructureManifest, StructureViolationCode,
 };
 
-pub(super) type Store = Arc<RwLock<HashMap<String, Vec<Value>>>>;
+pub(super) type Records = RwLock<HashMap<String, Vec<Value>>>;
+pub(super) type Store = Arc<Records>;
+pub(super) type WriteLocks = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
+
+pub(super) struct Snapshot {
+  pub(super) _permit: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+  pub(super) id: TransactionId,
+  pub(super) dir: PathBuf,
+  pub(super) source: PathBuf,
+  // Byte length and a process-local checksum for each saved collection.
+  pub(super) files: BTreeMap<std::ffi::OsString, (u64, u64)>,
+}
 
 // The JSON provider keeps each collection in memory as its authoritative
 // state and flushes the whole collection to one file. One process owns a
@@ -29,16 +40,15 @@ pub struct JsonProvider {
   // structures, so an index is bookkeeping: it must survive create/drop and
   // be reportable, never silently discarded.
   pub(super) indexes: Arc<RwLock<HashMap<String, Vec<IndexInfo>>>>,
-  // Transaction state: (transaction_id, backup_dir). None when no transaction active.
-  pub(super) transaction_state: Arc<Mutex<Option<(TransactionId, PathBuf)>>>,
+  pub(super) transaction_state: Arc<Mutex<Option<Snapshot>>>,
   // One write lock per collection: a flush holds it from snapshot to rename,
   // so two flushes of the same collection can never interleave.
-  flush_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+  flush_locks: WriteLocks,
   // Optional 3NF contract. Never set by default; see config builder.
   structure_manifest: Arc<RwLock<Option<StructureManifest>>>,
   // The store's process lock, held until this provider (and every clone) is
   // dropped. None for read-only or deliberately shared roots.
-  _root_lock: Option<Arc<super::lock::RootLock>>,
+  pub(super) root_lock: Option<Arc<super::lock::RootLock>>,
 }
 
 impl JsonProvider {
@@ -98,12 +108,18 @@ impl JsonProvider {
 
     Ok(Self {
       base_dir: config.base_dir,
-      cache: Arc::new(RwLock::new(HashMap::new())),
+      cache: root_lock
+        .as_ref()
+        .map(|lock| lock.records())
+        .unwrap_or_default(),
       indexes: Arc::new(RwLock::new(indexes)),
       transaction_state: Arc::new(Mutex::new(None)),
-      flush_locks: Arc::new(Mutex::new(HashMap::new())),
+      flush_locks: root_lock
+        .as_ref()
+        .map(|lock| lock.writes.clone())
+        .unwrap_or_default(),
       structure_manifest: Arc::new(RwLock::new(config.structure_manifest)),
-      _root_lock: root_lock,
+      root_lock,
     })
   }
 
@@ -162,40 +178,98 @@ impl JsonProvider {
     Ok(())
   }
 
-  // Write one collection to disk atomically and one flush at a time.
-  //
-  // The cache is the source of truth, so a flush snapshots it under the read
-  // lock, writes to a sibling temp file and renames it over the collection
-  // file: a crash leaves either the old file or the new one, never a torn
-  // collection. The per-collection lock spans snapshot and rename so two
-  // flushes of the same collection cannot interleave.
-  pub(crate) async fn flush(&self, collection: &str) -> OrmResult<()> {
+  // A snapshot covers the whole folder. An independent provider must not
+  // acknowledge writes that the snapshot owner could subsequently undo.
+  pub(super) async fn write_permit(
+    &self,
+  ) -> OrmResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+    let Some(root) = &self.root_lock else {
+      return Ok(None);
+    };
+    if self.transaction_state.lock().await.is_some() {
+      return Ok(None);
+    }
+    root
+      .snapshot_gate
+      .clone()
+      .try_read_owned()
+      .map(Some)
+      .map_err(|_| {
+        OrmError::Transaction(
+          "Another JSON transaction is active. Retry after it completes.".into(),
+        )
+      })
+  }
+
+  // Serialize read-modify-write, including validation, across provider clones.
+  pub(super) async fn write_lock(
+    &self,
+    collection: &str,
+  ) -> OrmResult<tokio::sync::OwnedMutexGuard<()>> {
+    validate_collection_name(collection)?;
     let lock = {
       let mut locks = self.flush_locks.lock().await;
       locks.entry(collection.to_string()).or_default().clone()
     };
-    let _guard = lock.lock().await;
+    Ok(lock.lock_owned().await)
+  }
 
-    let r = self.cache.read().await;
-    let Some(records) = r.get(collection) else {
-      return Ok(());
-    };
+  pub(crate) async fn flush(&self, collection: &str) -> OrmResult<()> {
+    let guard = self.write_lock(collection).await?;
+    self
+      .commit_records(collection, guard, |rows| Ok(((), rows.is_some())))
+      .await
+  }
+
+  // Stage a single collection. Publish it to readers only after rename succeeds.
+  // The blocking job owns both guards so cancelling the caller cannot separate
+  // the rename from cache publication or allow a retry to overtake the writer.
+  pub(super) async fn commit_records<T>(
+    &self,
+    collection: &str,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    edit: impl FnOnce(Option<&mut Vec<Value>>) -> OrmResult<(T, bool)> + Send,
+  ) -> OrmResult<T> {
     let path = self.validated_collection_path(collection).await?;
-    let json_str = serde_json::to_string_pretty(records)?;
-
-    if let Some(parent) = path.parent() {
-      tokio::fs::create_dir_all(parent).await?;
+    let permit = self.write_permit().await?;
+    let mut cache = self.cache.clone().write_owned().await;
+    let mut staged = cache.get(collection).cloned();
+    let (result, changed) = edit(staged.as_mut())?;
+    if !changed {
+      return Ok(result);
     }
-    let tmp_path = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-    let written = async {
-      tokio::fs::write(&tmp_path, json_str).await?;
-      tokio::fs::rename(&tmp_path, &path).await
-    }
-    .await;
-    if written.is_err() {
-      let _ = tokio::fs::remove_file(&tmp_path).await;
-    }
-    written.map_err(Into::into)
+    let rows = staged.ok_or_else(|| OrmError::NotFound(collection.into()))?;
+    let name = collection.to_owned();
+    let root_lock = self.root_lock.clone();
+    tokio::task::spawn_blocking(move || -> OrmResult<()> {
+      let _permit = permit;
+      let _root_lock = root_lock;
+      let _guard = guard;
+      if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+      }
+      let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+      let mut file = std::fs::File::create_new(&tmp)?;
+      let written = (|| -> OrmResult<()> {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(&mut file);
+        serde_json::to_writer_pretty(&mut out, &rows)?;
+        out.flush()?;
+        drop(out);
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+      })();
+      if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+      }
+      cache.insert(name, rows);
+      Ok(())
+    })
+    .await
+    .map_err(|e| OrmError::Transaction(format!("JSON write task failed: {e}")))??;
+    Ok(result)
   }
 
   pub(super) fn id_of(doc: &Value) -> Option<&str> {

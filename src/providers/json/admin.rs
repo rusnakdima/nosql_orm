@@ -1,4 +1,4 @@
-use super::provider::JsonProvider;
+use super::provider::{JsonProvider, Snapshot};
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -20,6 +20,7 @@ impl AdminCommands for JsonProvider {
     collection: &str,
     _schema: Option<CollectionSchema>,
   ) -> OrmResult<()> {
+    let _permit = self.write_permit().await?;
     self.ensure_loaded(collection).await?;
     let mut cache = self.cache.write().await;
     cache.entry(collection.to_string()).or_insert(vec![]);
@@ -33,6 +34,7 @@ impl AdminCommands for JsonProvider {
   }
 
   async fn drop_collection(&self, collection: &str) -> OrmResult<()> {
+    let _permit = self.write_permit().await?;
     let path = self.validated_collection_path(collection).await?;
     let mut cache = self.cache.write().await;
     cache.remove(collection);
@@ -49,6 +51,7 @@ impl AdminCommands for JsonProvider {
   }
 
   async fn rename_collection(&self, from: &str, to: &str) -> OrmResult<()> {
+    let _permit = self.write_permit().await?;
     let mut cache = self.cache.write().await;
     if let Some(docs) = cache.remove(from) {
       cache.insert(to.to_string(), docs);
@@ -100,6 +103,24 @@ impl AdminCommands for JsonProvider {
   }
 }
 
+// Detect accidental changes to same-size backups before restoring any files.
+// This checksum never leaves the active transaction and is not authentication.
+async fn snapshot_checksum(path: &std::path::Path) -> OrmResult<u64> {
+  use std::hash::{DefaultHasher, Hasher};
+  use tokio::io::AsyncReadExt;
+
+  let mut file = tokio::fs::File::open(path).await?;
+  let mut hash = DefaultHasher::new();
+  let mut buffer = vec![0; 64 * 1024];
+  loop {
+    let n = file.read(&mut buffer).await?;
+    if n == 0 {
+      return Ok(hash.finish());
+    }
+    hash.write(&buffer[..n]);
+  }
+}
+
 // The JSON provider writes each change straight to its files, so a
 // transaction is implemented as a whole-file snapshot: begin copies every
 // collection file (wherever collections_dir puts them) plus the index file,
@@ -116,143 +137,182 @@ impl TransactionControl for JsonProvider {
         "A transaction is already active".to_string(),
       ));
     }
+    let permit = self
+      .root_lock
+      .as_ref()
+      .map(|root| {
+        root.snapshot_gate.clone().try_write_owned().map_err(|_| {
+          OrmError::Transaction("JSON store busy. Retry after the current write completes.".into())
+        })
+      })
+      .transpose()?;
     let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
     // Create a backup directory for rollback
     let backup_dir = self.base_dir.join(format!(".tx_backup_{}", id.0));
-    tokio::fs::create_dir_all(&backup_dir)
+    tokio::fs::create_dir(&backup_dir)
       .await
       .map_err(|e| OrmError::Transaction(format!("Failed to create backup dir: {}", e)))?;
 
+    let _cache = self.cache.read().await;
     // Snapshot the directory the provider actually writes collections to.
     let collections_dir = self.collections_dir();
-    let mut entries = tokio::fs::read_dir(&collections_dir)
-      .await
-      .map_err(|e| OrmError::Transaction(format!("Failed to read collections: {}", e)))?;
-    while let Some(entry) = entries
-      .next_entry()
-      .await
-      .map_err(|e| OrmError::Transaction(format!("Failed to read collections: {}", e)))?
-    {
-      let path = entry.path();
-      if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-        let Some(file_name) = path.file_name() else {
-          continue;
-        };
-        let backup_path = backup_dir.join(file_name);
-        tokio::fs::copy(&path, &backup_path).await.map_err(|e| {
-          OrmError::Transaction(format!("Failed to backup {}: {}", path.display(), e))
-        })?;
-      }
-    }
-    // The index file lives in base_dir, which may differ from collections_dir.
-    let indexes_path = self.indexes_path();
-    if collections_dir != self.base_dir && indexes_path.exists() {
-      tokio::fs::copy(&indexes_path, backup_dir.join("_indexes.json"))
+    let capture = async {
+      let mut files = std::collections::BTreeMap::new();
+      let mut entries = tokio::fs::read_dir(&collections_dir)
         .await
-        .map_err(|e| {
-          OrmError::Transaction(format!(
-            "Failed to backup {}: {}",
-            indexes_path.display(),
-            e
-          ))
-        })?;
+        .map_err(|e| OrmError::Transaction(format!("Failed to read collections: {}", e)))?;
+      while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| OrmError::Transaction(format!("Failed to read collections: {}", e)))?
+      {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json")
+          && entry.file_type().await?.is_file()
+        {
+          let Some(file_name) = path.file_name() else {
+            continue;
+          };
+          let backup_path = backup_dir.join(file_name);
+          let len = tokio::fs::copy(&path, &backup_path).await.map_err(|e| {
+            OrmError::Transaction(format!("Failed to backup {}: {}", path.display(), e))
+          })?;
+          files.insert(file_name.to_owned(), (len, snapshot_checksum(&path).await?));
+        }
+      }
+      Ok::<_, OrmError>(files)
     }
-    *state = Some((id.clone(), backup_dir));
+    .await;
+    let files = match capture {
+      Ok(files) => files,
+      Err(error) => {
+        // No transaction owns these copies yet. Remove only the directory
+        // created by this attempt, never an active transaction's backup.
+        if let Err(cleanup) = tokio::fs::remove_dir_all(&backup_dir).await {
+          return Err(OrmError::Transaction(format!(
+            "{error}. Failed to discard partial snapshot: {cleanup}"
+          )));
+        }
+        return Err(error);
+      }
+    };
+    // indexes_path() is inside collections_dir(), so its JSON is included.
+    *state = Some(Snapshot {
+      _permit: permit,
+      id: id.clone(),
+      dir: backup_dir,
+      source: collections_dir,
+      files,
+    });
     Ok(id)
   }
 
   async fn commit_transaction(&self, id: TransactionId) -> OrmResult<()> {
     let mut state = self.transaction_state.lock().await;
     match state.as_ref() {
-      Some((active_id, _)) if active_id == &id => {}
+      Some(snapshot) if snapshot.id == id => {}
       Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
       None => return Err(OrmError::Transaction("No active transaction".to_string())),
     }
     // Remove backup directory
-    if let Some((_, backup_dir)) = state.take() {
-      let _ = tokio::fs::remove_dir_all(&backup_dir).await;
+    if let Some(snapshot) = state.take() {
+      let _ = tokio::fs::remove_dir_all(&snapshot.dir).await;
     }
     Ok(())
   }
 
   async fn rollback_transaction(&self, id: TransactionId) -> OrmResult<()> {
     let mut state = self.transaction_state.lock().await;
-    let (_active_id, backup_dir) = match state.as_ref() {
-      Some((aid, bd)) if aid == &id => (aid.clone(), bd.clone()),
+    let snapshot = match state.as_ref() {
+      Some(snapshot) if snapshot.id == id => snapshot,
       Some(_) => return Err(OrmError::Transaction("Transaction ID mismatch".to_string())),
       None => return Err(OrmError::Transaction("No active transaction".to_string())),
     };
-    // Restore the snapshot taken by begin_transaction.
-    if backup_dir.exists() {
-      let mut backup_names: std::collections::HashSet<std::ffi::OsString> =
-        std::collections::HashSet::new();
-      if let Ok(mut entries) = tokio::fs::read_dir(&backup_dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-          if entry.path().is_file() {
-            backup_names.insert(entry.file_name());
-          }
-        }
-      }
-
-      // Remove collection files created after the snapshot, then put the
-      // snapshot back in place. Files that existed before are overwritten.
-      let collections_dir = self.collections_dir();
-      if let Ok(mut entries) = tokio::fs::read_dir(&collections_dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-          let path = entry.path();
-          if path.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("json")
-            && !backup_names.contains(&entry.file_name())
-          {
-            tokio::fs::remove_file(&path).await.map_err(|e| {
-              OrmError::Transaction(format!("Failed to remove {}: {}", path.display(), e))
-            })?;
-          }
-        }
-      }
-
-      for name in &backup_names {
-        let source = backup_dir.join(name);
-        // When collections live in base_dir the snapshot holds the index file
-        // too, so a plain restore covers it. Otherwise the index file belongs
-        // to base_dir and is restored there separately.
-        let target = if name == "_indexes.json" && collections_dir != self.base_dir {
-          self.indexes_path()
-        } else {
-          collections_dir.join(name)
-        };
-        tokio::fs::copy(&source, &target).await.map_err(|e| {
-          OrmError::Transaction(format!("Failed to restore {}: {}", source.display(), e))
-        })?;
-      }
-
-      // An index file created inside the transaction (no snapshot entry) is
-      // rolled back too.
-      let indexes_path = self.indexes_path();
-      if collections_dir != self.base_dir
-        && indexes_path.exists()
-        && !backup_names.contains(&std::ffi::OsString::from("_indexes.json"))
-      {
-        let _ = tokio::fs::remove_file(&indexes_path).await;
-      }
-
-      // Remove backup dir
-      let _ = tokio::fs::remove_dir_all(&backup_dir).await;
-    }
-    *state = None;
-    // Clear in-memory cache and reload the index map from the restored files.
+    // Never infer which files were new from a possibly incomplete backup.
+    // Keep the transaction active on failure so the caller can retry.
     let mut cache = self.cache.write().await;
-    cache.clear();
-    let indexes_path = self.indexes_path();
-    let indexes = if indexes_path.exists() {
-      let content = tokio::fs::read_to_string(&indexes_path)
-        .await
-        .unwrap_or_default();
-      serde_json::from_str(&content).unwrap_or_default()
+    if self.collections_dir() != snapshot.source
+      || !tokio::fs::symlink_metadata(&snapshot.dir).await?.is_dir()
+    {
+      return Err(OrmError::Transaction(
+        "JSON transaction directory changed".into(),
+      ));
+    }
+    let mut entries = tokio::fs::read_dir(&snapshot.dir).await?;
+    let mut actual = std::collections::BTreeMap::new();
+    while let Some(entry) = entries.next_entry().await? {
+      let meta = tokio::fs::symlink_metadata(entry.path()).await?;
+      if !meta.is_file() {
+        return Err(OrmError::Transaction("Unexpected snapshot entry".into()));
+      }
+      actual.insert(
+        entry.file_name(),
+        (meta.len(), snapshot_checksum(&entry.path()).await?),
+      );
+    }
+    if actual != snapshot.files {
+      return Err(OrmError::Transaction(
+        "Incomplete or modified JSON transaction snapshot".into(),
+      ));
+    }
+    let indexes = if snapshot
+      .files
+      .contains_key(std::ffi::OsStr::new("_indexes.json"))
+    {
+      let content = tokio::fs::read(snapshot.dir.join("_indexes.json")).await?;
+      serde_json::from_slice(&content)?
     } else {
       Default::default()
     };
+    let collections_dir = &snapshot.source;
+    let mut entries = tokio::fs::read_dir(collections_dir).await?;
+    let mut created = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+      let path = entry.path();
+      if path.extension().and_then(|e| e.to_str()) == Some("json")
+        && entry.file_type().await?.is_file()
+        && !snapshot.files.contains_key(&entry.file_name())
+      {
+        created.push(path);
+      }
+    }
+    // Drain cached state before touching disk, even if a later restore fails.
+    cache.clear();
+    for name in snapshot.files.keys() {
+      let source = snapshot.dir.join(name);
+      let target = collections_dir.join(name);
+      // A failed update can leave the original readable but non-replaceable.
+      // Do not let that prevent removal of a new, uncommitted event.
+      if let Ok(meta) = tokio::fs::symlink_metadata(&target).await {
+        if !meta.is_file() {
+          return Err(OrmError::Transaction("Invalid JSON rollback target".into()));
+        }
+        if meta.len() == snapshot.files[name].0
+          && tokio::fs::read(&source).await? == tokio::fs::read(&target).await?
+        {
+          continue;
+        }
+      }
+      let tmp = target.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+      let restore = async {
+        tokio::fs::copy(&source, &tmp).await?;
+        tokio::fs::rename(&tmp, &target).await
+      }
+      .await;
+      if let Err(error) = restore {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(OrmError::Transaction(format!(
+          "Failed to restore {}: {error}",
+          source.display()
+        )));
+      }
+    }
+    for path in created {
+      tokio::fs::remove_file(path).await?;
+    }
     *self.indexes.write().await = indexes;
+    let _ = tokio::fs::remove_dir_all(&snapshot.dir).await;
+    *state = None;
     Ok(())
   }
 
