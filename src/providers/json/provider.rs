@@ -65,6 +65,17 @@ impl JsonProvider {
       super::config::RootLockMode::None => None,
     };
 
+    let data = config.base_dir.join("data");
+    super::batch::recover(
+      if data.is_dir() {
+        &data
+      } else {
+        &config.base_dir
+      },
+      root_lock.as_ref(),
+    )
+    .await?;
+
     // The index file lives beside the collections; a folder written by an
     // older version keeps its index file in the base directory, which is
     // still read when the new location is absent.

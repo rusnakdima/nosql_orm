@@ -1,0 +1,72 @@
+#![cfg(all(feature = "json", unix))]
+use nosql_orm::prelude::Storage;
+use nosql_orm::providers::JsonProvider;
+use serde_json::json;
+use std::fs;
+
+#[tokio::test]
+async fn blocked_batch_does_not_publish_and_retry_preserves_both() {
+  let root = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  db.insert("a", json!({"id":"one","value":1})).await.unwrap();
+  db.find_all("b").await.unwrap();
+  let run = || {
+    db.edit_batch(&["a", "b"], |rows| {
+      rows.get_mut("a").unwrap()[0]["value"] = json!(2);
+      rows.get_mut("b").unwrap().push(json!({"id":"event"}));
+      Ok(())
+    })
+  };
+  let path = root.path().join("b.json");
+  fs::create_dir(&path).unwrap();
+  assert!(run().await.is_err());
+  assert_eq!(db.find_all("a").await.unwrap()[0]["value"], 1);
+  fs::remove_dir(&path).unwrap();
+  run().await.unwrap();
+  drop(db);
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  assert_eq!(db.find_all("a").await.unwrap()[0]["value"], 2);
+  assert_eq!(db.find_all("b").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn open_reverts_interrupted_install_before_loading_records() {
+  let root = tempfile::tempdir().unwrap();
+  let pending = root.path().join(".orm-undo-v1");
+  fs::create_dir(&pending).unwrap();
+  fs::write(pending.join("manifest"), br#"{"a":true,"b":false}"#).unwrap();
+  fs::write(pending.join("a.json"), br#"[{"id":"one","value":1}]"#).unwrap();
+  fs::write(root.path().join("a.json"), br#"[{"id":"one","value":2}]"#).unwrap();
+  fs::write(root.path().join("b.json"), br#"[{"id":"event"}]"#).unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  assert_eq!(db.find_all("a").await.unwrap()[0]["value"], 1);
+  assert!(db.find_all("b").await.unwrap().is_empty());
+  assert!(!pending.exists());
+}
+
+#[tokio::test]
+async fn duplicate_ids_and_unrequested_writes_leave_no_partial_change() {
+  let root = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  let row = json!({"id":"one","value":1});
+  db.insert("a", row.clone()).await.unwrap();
+  let duplicate = db
+    .edit_batch(&["a", "b"], |rows| {
+      rows.get_mut("a").unwrap().push(row.clone());
+      rows.get_mut("b").unwrap().push(json!({"id":"event"}));
+      Ok(())
+    })
+    .await;
+  assert!(duplicate.is_err());
+  assert!(db
+    .edit_batch(&["a"], |rows| {
+      rows.get_mut("a").unwrap().clear();
+      rows.insert("other".into(), vec![]);
+      Ok(())
+    })
+    .await
+    .is_err());
+  assert_eq!(db.find_all("a").await.unwrap(), vec![row]);
+  assert!(db.find_all("b").await.unwrap().is_empty());
+  assert!(!root.path().join("other.json").exists());
+}

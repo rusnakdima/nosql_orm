@@ -1,6 +1,7 @@
 // The JSON provider, split by subject: configuration, the provider itself and
 // one file per trait surface it implements.
 mod admin;
+mod batch;
 mod config;
 mod introspection;
 mod lock;
