@@ -289,7 +289,7 @@ async fn unreadable_collection_leaves_no_partial_snapshot() {
   let file = dir.path().join("lots.json");
   db.insert("lots", json!({"id":"a"})).await.unwrap();
   let perms = file.metadata().unwrap().permissions();
-  std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+  std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
   // A privileged test process can still read the file.
   if std::fs::File::open(&file).is_err() {
     assert!(db.begin_transaction().await.is_err());
