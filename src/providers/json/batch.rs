@@ -87,16 +87,28 @@ fn persist(dir: &Path, rows: &BTreeMap<String, Vec<Value>>) -> OrmResult<()> {
     for (name, records) in rows {
       let file = format!("{name}.json");
       let target = dir.join(&file);
-      let present = target.try_exists()?;
-      if present {
-        if !fs::symlink_metadata(&target)?.is_file() {
+      let metadata = match fs::symlink_metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+      };
+      if let Some(meta) = &metadata {
+        if !meta.is_file() || meta.permissions().readonly() {
           return Err(OrmError::Transaction("Invalid batch destination".into()));
         }
         // Also refuses a separately mounted destination before any rename.
         fs::hard_link(&target, stage.join(&file))?;
       }
-      names.insert(name, present);
-      let out = fs::File::create_new(stage.join(format!("new-{name}")))?;
+      names.insert(name, metadata.is_some());
+      let mut options = fs::OpenOptions::new();
+      options.create_new(true).write(true);
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // Never widen an existing collection when installing its replacement.
+        options.mode(metadata.map_or(0o600, |m| m.permissions().mode() & 0o777));
+      }
+      let out = options.open(stage.join(format!("new-{name}")))?;
       serde_json::to_writer_pretty(&out, records)?;
       out.sync_all()?;
     }

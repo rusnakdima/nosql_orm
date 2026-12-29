@@ -70,3 +70,54 @@ async fn duplicate_ids_and_unrequested_writes_leave_no_partial_change() {
   assert!(db.find_all("b").await.unwrap().is_empty());
   assert!(!root.path().join("other.json").exists());
 }
+
+#[tokio::test]
+async fn batch_keeps_private_lot_permissions_and_protects_new_history() {
+  use std::os::unix::fs::PermissionsExt;
+  let root = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  db.insert("lots", json!({"id":"one","quantity":1}))
+    .await
+    .unwrap();
+  let lot = root.path().join("lots.json");
+  fs::set_permissions(&lot, fs::Permissions::from_mode(0o600)).unwrap();
+  db.edit_batch(&["lots", "events"], |rows| {
+    rows.get_mut("lots").unwrap()[0]["quantity"] = json!(2);
+    rows.get_mut("events").unwrap().push(json!({"id":"change"}));
+    Ok(())
+  })
+  .await
+  .unwrap();
+  for path in [lot, root.path().join("events.json")] {
+    assert_eq!(
+      fs::metadata(path).unwrap().permissions().mode() & 0o777,
+      0o600
+    );
+  }
+}
+
+#[tokio::test]
+async fn read_only_history_blocks_the_entire_stock_change() {
+  use std::os::unix::fs::PermissionsExt;
+  let root = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  db.insert("lots", json!({"id":"one","quantity":1}))
+    .await
+    .unwrap();
+  db.insert("events", json!({"id":"first"})).await.unwrap();
+  let history = root.path().join("events.json");
+  fs::set_permissions(&history, fs::Permissions::from_mode(0o400)).unwrap();
+  let result = db
+    .edit_batch(&["lots", "events"], |rows| {
+      rows.get_mut("lots").unwrap()[0]["quantity"] = json!(2);
+      rows.get_mut("events").unwrap().push(json!({"id":"second"}));
+      Ok(())
+    })
+    .await;
+  assert!(result.is_err());
+  drop(db);
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  assert_eq!(db.find_all("lots").await.unwrap()[0]["quantity"], 1);
+  assert_eq!(db.find_all("events").await.unwrap().len(), 1);
+  assert!(fs::metadata(history).unwrap().permissions().readonly());
+}
