@@ -23,7 +23,14 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use crate::error::{OrmError, OrmResult};
 
-static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Weak<RootLock>>>> =
+// Weak::upgrade can fail before RootLock::drop starts. Keep the descriptor
+// in the registry so a racing local opener can take over the same OS lock.
+struct Entry {
+  owner: Weak<RootLock>,
+  _file: File,
+}
+
+static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Entry>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
 
 // One held lock: the registry keeps a weak handle, every provider a strong one.
@@ -35,8 +42,6 @@ pub(super) struct RootLock {
   cache: Mutex<Weak<super::provider::Records>>,
   pub(super) writes: super::provider::WriteLocks,
   pub(super) snapshot_gate: Arc<tokio::sync::RwLock<()>>,
-  // Held open for the lock's lifetime; closing the file releases the lock.
-  _file: File,
 }
 
 impl RootLock {
@@ -56,13 +61,13 @@ impl RootLock {
 
 impl Drop for RootLock {
   fn drop(&mut self) {
-    if let Ok(mut registry) = REGISTRY.lock() {
-      let dead = registry
-        .get(&self.key)
-        .is_some_and(|weak| weak.strong_count() == 0);
-      if dead {
-        registry.remove(&self.key);
-      }
+    let mut registry = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Never remove a successor installed while this destructor was waiting.
+    if registry
+      .get(&self.key)
+      .is_some_and(|entry| std::ptr::eq(entry.owner.as_ptr(), self))
+    {
+      registry.remove(&self.key);
     }
   }
 }
@@ -159,8 +164,21 @@ pub fn lock_store_root(root: &Path) -> OrmResult<StoreRootGuard> {
 pub(super) fn acquire(root: &Path) -> OrmResult<Arc<RootLock>> {
   let key = canonical(root);
   let mut registry = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
-  if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
-    return Ok(existing);
+  let new_owner = || {
+    Arc::new(RootLock {
+      key: key.clone(),
+      cache: Mutex::default(),
+      writes: Default::default(),
+      snapshot_gate: Default::default(),
+    })
+  };
+  if let Some(entry) = registry.get_mut(&key) {
+    if let Some(existing) = entry.owner.upgrade() {
+      return Ok(existing);
+    }
+    let lock = new_owner();
+    entry.owner = Arc::downgrade(&lock);
+    return Ok(lock);
   }
 
   let path = lock_path(&key);
@@ -204,13 +222,13 @@ pub(super) fn acquire(root: &Path) -> OrmResult<Arc<RootLock>> {
   let _ = file.write_all(info.as_bytes());
   let _ = file.flush();
 
-  let lock = Arc::new(RootLock {
-    key: key.clone(),
-    cache: Mutex::default(),
-    writes: Default::default(),
-    snapshot_gate: Default::default(),
-    _file: file,
-  });
-  registry.insert(key, Arc::downgrade(&lock));
+  let lock = new_owner();
+  registry.insert(
+    key,
+    Entry {
+      owner: Arc::downgrade(&lock),
+      _file: file,
+    },
+  );
   Ok(lock)
 }

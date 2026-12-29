@@ -106,3 +106,21 @@ async fn two_spellings_of_one_root_share_the_lock() {
   drop(alias);
   drop(held);
 }
+
+#[test]
+fn simultaneous_last_drop_and_reopen_never_refuses_the_same_process() {
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  std::thread::scope(|scope| {
+    for _ in 0..4 {
+      scope.spawn(move || {
+        for _ in 0..300 {
+          let guard = lock::lock_store_root(root).expect("local writer must share ownership");
+          std::thread::yield_now();
+          drop(guard);
+        }
+      });
+    }
+  });
+  drop(foreign_writer(root));
+}
