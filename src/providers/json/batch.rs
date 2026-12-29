@@ -7,6 +7,34 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const UNDO: &str = ".orm-undo-v1";
 
+#[cfg(not(target_os = "android"))]
+fn snapshot(source: &Path, destination: &Path) -> std::io::Result<()> {
+  fs::hard_link(source, destination)
+}
+
+// Android app sandboxes can deny hard links even inside private storage.
+// Keep the undo file intact across interrupted restores. Both preparation
+// and recovery sync the containing directory before discarding the journal.
+#[cfg(any(target_os = "android", all(test, unix)))]
+fn copy_snapshot(source: &Path, destination: &Path) -> std::io::Result<()> {
+  use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+  let mut input = fs::File::open(source)?;
+  let meta = input.metadata()?;
+  let mut output = fs::OpenOptions::new()
+    .create_new(true)
+    .write(true)
+    .mode(meta.mode() & 0o777)
+    .open(destination)?;
+  if meta.dev() != output.metadata()?.dev() {
+    return Err(std::io::Error::other("Batch crosses filesystems"));
+  }
+  std::io::copy(&mut input, &mut output)?;
+  output.sync_all()
+}
+
+#[cfg(target_os = "android")]
+use copy_snapshot as snapshot;
+
 fn sync(dir: &Path) -> OrmResult<()> {
   fs::File::open(dir)?.sync_all()?;
   Ok(())
@@ -21,6 +49,26 @@ fn finish(dir: &Path) -> OrmResult<()> {
     tracing::warn!("Committed JSON batch cleanup failed: {error}");
   }
   Ok(())
+}
+
+// Recovery runs under the exclusive writer gate. Reserve one staging
+// slot so a crash or a full disk cannot accumulate a new copy per retry.
+fn restore_file(
+  undo: &Path,
+  name: &str,
+  target: &Path,
+  make_snapshot: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+  let tmp = undo.join(".restore");
+  let clear = || match fs::remove_file(&tmp) {
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    result => result,
+  };
+  clear()?;
+  let result =
+    make_snapshot(&undo.join(format!("{name}.json")), &tmp).and_then(|()| fs::rename(&tmp, target));
+  // POSIX rename can leave two links to the same inode.
+  result.and(clear())
 }
 
 fn restore(dir: &Path) -> OrmResult<()> {
@@ -42,13 +90,7 @@ fn restore(dir: &Path) -> OrmResult<()> {
   for (name, existed) in names {
     let target = dir.join(format!("{name}.json"));
     if existed {
-      let tmp = undo.join(format!(".restore-{}", uuid::Uuid::new_v4()));
-      fs::hard_link(undo.join(format!("{name}.json")), &tmp)?;
-      fs::rename(&tmp, target)?;
-      // POSIX rename does nothing for two links to the same inode.
-      if tmp.try_exists()? {
-        fs::remove_file(tmp)?;
-      }
+      restore_file(&undo, &name, &target, snapshot)?;
     } else if target.try_exists()? {
       fs::remove_file(target)?;
     }
@@ -97,7 +139,7 @@ fn persist(dir: &Path, rows: &BTreeMap<String, Vec<Value>>) -> OrmResult<()> {
           return Err(OrmError::Transaction("Invalid batch destination".into()));
         }
         // Also refuses a separately mounted destination before any rename.
-        fs::hard_link(&target, stage.join(&file))?;
+        snapshot(&target, &stage.join(&file))?;
       }
       names.insert(name, metadata.is_some());
       let mut options = fs::OpenOptions::new();
@@ -214,5 +256,39 @@ impl JsonProvider {
       .map_err(|e| OrmError::Transaction(e.to_string()))??;
     }
     Ok(result)
+  }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn android_snapshot_is_private_exclusive_and_reusable_after_restore() {
+  use std::os::unix::fs::PermissionsExt;
+  let root = tempfile::tempdir().unwrap();
+  let live = root.path().join("live");
+  let undo = root.path().join("live.json");
+  let tmp = root.path().join(".restore");
+  fs::write(&live, b"original").unwrap();
+  fs::set_permissions(&live, fs::Permissions::from_mode(0o600)).unwrap();
+  copy_snapshot(&live, &undo).unwrap();
+  fs::write(&live, b"partial").unwrap();
+  assert_eq!(
+    copy_snapshot(&live, &undo).unwrap_err().kind(),
+    std::io::ErrorKind::AlreadyExists
+  );
+  fs::write(&tmp, b"interrupted").unwrap();
+  let failed = restore_file(root.path(), "live", &live, |_, destination| {
+    fs::File::create_new(destination)?;
+    Err(std::io::Error::other("injected copy failure"))
+  });
+  assert_eq!(failed.unwrap_err().to_string(), "injected copy failure");
+  assert!(!tmp.exists());
+  assert_eq!(fs::read(&live).unwrap(), b"partial");
+  for _ in 0..2 {
+    restore_file(root.path(), "live", &live, copy_snapshot).unwrap();
+    assert_eq!(fs::read(&live).unwrap(), b"original");
+    assert_eq!(
+      fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+      0o600
+    );
   }
 }
