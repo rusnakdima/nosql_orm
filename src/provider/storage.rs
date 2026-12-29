@@ -33,6 +33,17 @@ pub trait Storage: Send + Sync + Clone + 'static {
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value>;
 
+  /// Compare the original row and update it atomically, or refuse the operation.
+  async fn update_if_unchanged(
+    &self,
+    _collection: &str,
+    _id: &str,
+    _expected: &Value,
+    _doc: Value,
+  ) -> OrmResult<Value> {
+    Err(OrmError::NotSupported("Conditional row updates".into()))
+  }
+
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value>;
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool>;

@@ -130,6 +130,17 @@ pub trait StorageBackend: Send + Sync {
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value>;
 
+  /// Compare the original row and update it atomically, or refuse the operation.
+  async fn update_if_unchanged(
+    &self,
+    _collection: &str,
+    _id: &str,
+    _expected: &Value,
+    _doc: Value,
+  ) -> OrmResult<Value> {
+    Err(OrmError::NotSupported("Conditional row updates".into()))
+  }
+
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool>;
 
   async fn count(&self, collection: &str, filter: Option<&Filter>) -> OrmResult<u64>;
@@ -254,6 +265,16 @@ where
     Storage::update(self, collection, id, doc).await
   }
 
+  async fn update_if_unchanged(
+    &self,
+    collection: &str,
+    id: &str,
+    expected: &Value,
+    doc: Value,
+  ) -> OrmResult<Value> {
+    Storage::update_if_unchanged(self, collection, id, expected, doc).await
+  }
+
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool> {
     Storage::delete(self, collection, id).await
   }
@@ -359,6 +380,16 @@ impl Storage for Arc<dyn StorageBackend> {
 
   async fn update(&self, collection: &str, id: &str, doc: Value) -> OrmResult<Value> {
     StorageBackend::update(&**self, collection, id, doc).await
+  }
+
+  async fn update_if_unchanged(
+    &self,
+    collection: &str,
+    id: &str,
+    expected: &Value,
+    doc: Value,
+  ) -> OrmResult<Value> {
+    StorageBackend::update_if_unchanged(&**self, collection, id, expected, doc).await
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
