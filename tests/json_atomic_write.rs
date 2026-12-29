@@ -14,6 +14,11 @@ async fn failed_write_cannot_leak_to_cache_or_a_later_flush() {
   let backup = dir.path().join("previous");
   std::fs::rename(&file, &backup).unwrap();
   std::fs::create_dir(&file).unwrap();
+  assert!(db
+    .update_if_unchanged("items", "a", &row, json!({"quantity":4}))
+    .await
+    .is_err());
+  assert_eq!(db.find_all("items").await.unwrap(), vec![row.clone()]);
   assert!(db.patch("items", "a", json!({"quantity":4})).await.is_err());
   assert_eq!(db.find_all("items").await.unwrap(), vec![row.clone()]);
   assert!(db.insert("items", json!({"id":"b"})).await.is_err());
@@ -335,4 +340,103 @@ async fn invalid_later_target_keeps_stock_and_history_together_until_retry() {
   assert_eq!(reopened.find_all("lots").await.unwrap(), vec![lot]);
   assert!(reopened.find_all("events").await.unwrap().is_empty());
   assert_eq!(reopened.find_all("zones").await.unwrap()[0]["id"], "pantry");
+}
+
+#[tokio::test]
+async fn conditional_json_replacement_rejects_stale_and_missing_rows() {
+  let dir = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(dir.path()).await.unwrap();
+  let backend: &dyn nosql_orm::provider::StorageBackend = &db;
+  let before = db
+    .insert("items", json!({"id":"a","name":"A","note":null}))
+    .await
+    .unwrap();
+  let sibling = db
+    .insert("items", json!({"id":"b","name":"A"}))
+    .await
+    .unwrap();
+  for (expected, replacement) in [
+    (json!({"id":"a","name":"A"}), json!({"name":"B"})),
+    (sibling.clone(), json!({"name":"B"})),
+    (before.clone(), json!({"id":"b"})),
+    (before.clone(), json!(null)),
+    (before.clone(), json!({"$inc":{"qty":1}})),
+  ] {
+    assert!(backend
+      .update_if_unchanged("items", "a", &expected, replacement)
+      .await
+      .is_err());
+  }
+  let saved = backend
+    .update_if_unchanged("items", "a", &before, json!({"name":"B"}))
+    .await
+    .unwrap();
+  assert_eq!(saved, json!({"id":"a","name":"B"}));
+  assert!(backend
+    .update_if_unchanged("items", "a", &before, saved.clone())
+    .await
+    .is_err());
+  db.clear_cache().await.unwrap();
+  assert_eq!(
+    db.find_by_id("items", "a").await.unwrap(),
+    Some(saved.clone())
+  );
+  assert!(db.delete("items", "a").await.unwrap());
+  assert!(backend
+    .update_if_unchanged("items", "a", &saved, before)
+    .await
+    .is_err());
+  assert_eq!(db.find_all("items").await.unwrap(), vec![sibling]);
+}
+
+#[tokio::test]
+async fn conditional_json_writers_have_one_winner_and_can_retry_after_refresh() {
+  let dir = tempfile::tempdir().unwrap();
+  let a = JsonProvider::new(dir.path()).await.unwrap();
+  let b = JsonProvider::new(dir.path()).await.unwrap();
+  let before = a.insert("items", json!({"id":"a","qty":1})).await.unwrap();
+  let (left, right) = tokio::join!(
+    a.update_if_unchanged("items", "a", &before, json!({"qty":2})),
+    b.update_if_unchanged("items", "a", &before, json!({"qty":3}))
+  );
+  assert_ne!(left.is_ok(), right.is_ok());
+  let winner = left.or(right).unwrap();
+  let fresh = b.find_by_id("items", "a").await.unwrap().unwrap();
+  assert_eq!(fresh, winner);
+  let saved = b
+    .update_if_unchanged("items", "a", &fresh, json!({"id":"a","qty":4}))
+    .await
+    .unwrap();
+  a.clear_cache().await.unwrap();
+  assert_eq!(a.find_by_id("items", "a").await.unwrap(), Some(saved));
+}
+
+#[tokio::test]
+async fn conditional_json_update_requires_exclusive_root_and_unique_identity() {
+  use nosql_orm::providers::json::{JsonProviderConfig, RootLockMode};
+  let dir = tempfile::tempdir().unwrap();
+  let file = dir.path().join("items.json");
+  let before = json!({"id":"a","name":"A"});
+  let replacement = json!({"name":"B"});
+  let single = json!([before]).to_string();
+  std::fs::write(&file, &single).unwrap();
+  let unlocked = JsonProvider::with_config(
+    JsonProviderConfig::new(dir.path()).with_root_lock(RootLockMode::None),
+  )
+  .await
+  .unwrap();
+  assert!(unlocked
+    .update_if_unchanged("items", "a", &before, replacement.clone())
+    .await
+    .is_err());
+  drop(unlocked);
+  assert_eq!(std::fs::read_to_string(&file).unwrap(), single);
+  let duplicates = json!([before,{"id":"a","name":"Other"}]).to_string();
+  std::fs::write(&file, &duplicates).unwrap();
+  let db = JsonProvider::new(dir.path()).await.unwrap();
+  assert!(db
+    .update_if_unchanged("items", "a", &before, replacement)
+    .await
+    .is_err());
+  assert_eq!(std::fs::read_to_string(file).unwrap(), duplicates);
 }

@@ -172,6 +172,65 @@ impl Storage for JsonProvider {
       .await
   }
 
+  async fn update_if_unchanged(
+    &self,
+    collection: &str,
+    id: &str,
+    expected: &Value,
+    mut doc: Value,
+  ) -> OrmResult<Value> {
+    // Separate lock-free opens can have independent caches. A comparison
+    // against one of them cannot guarantee a conditional write.
+    if self.root_lock.is_none() {
+      return Err(OrmError::NotSupported(
+        "Conditional updates require an exclusively locked JSON store".into(),
+      ));
+    }
+    if id.is_empty() || Self::id_of(expected) != Some(id) {
+      return Err(OrmError::InvalidInput(
+        "Expected row identity mismatch".into(),
+      ));
+    }
+    let fields = doc.as_object_mut().ok_or_else(|| {
+      OrmError::InvalidInput("A conditional update requires a replacement object".into())
+    })?;
+    if fields.get("id").is_some_and(|v| v != &expected["id"]) || fields.contains_key("$inc") {
+      return Err(OrmError::InvalidInput(
+        "Replace the row without changing its identity or using increments".into(),
+      ));
+    }
+    fields.insert("id".into(), expected["id"].clone());
+
+    let guard = self.write_lock(collection).await?;
+    self.ensure_loaded(collection).await?;
+    self
+      .validate_manifest_write(collection, &doc, Some(id))
+      .await?;
+    // Compare inside the same staged edit that owns the flush and cache
+    // publication. A stale snapshot must fail even on a no-op replacement.
+    self
+      .commit_records(collection, guard, |records| {
+        let mut matching = records
+          .into_iter()
+          .flatten()
+          .filter(|row| Self::id_of(row) == Some(id));
+        let row = matching
+          .next()
+          .ok_or_else(|| OrmError::NotFound(collection.into()))?;
+        if matching.next().is_some() || &*row != expected {
+          return Err(OrmError::Transaction(
+            "The record changed. Reload before saving.".into(),
+          ));
+        }
+        let changed = *row != doc;
+        if changed {
+          *row = doc.clone();
+        }
+        Ok((doc, changed))
+      })
+      .await
+  }
+
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
     let guard = self.write_lock(collection).await?;
     self.ensure_loaded(collection).await?;
