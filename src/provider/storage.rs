@@ -44,6 +44,15 @@ pub trait Storage: Send + Sync + Clone + 'static {
     Err(OrmError::NotSupported("Conditional row updates".into()))
   }
 
+  async fn delete_if_unchanged(
+    &self,
+    _collection: &str,
+    _id: &str,
+    _expected: &Value,
+  ) -> OrmResult<bool> {
+    Err(OrmError::NotSupported("Conditional row deletes".into()))
+  }
+
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value>;
 
   async fn delete(&self, collection: &str, id: &str) -> OrmResult<bool>;

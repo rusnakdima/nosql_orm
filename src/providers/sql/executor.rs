@@ -50,6 +50,49 @@ pub trait SqlExecutor: SqlProviderHelpers + Send + Sync + Clone + 'static {
   }
 }
 
+fn snapshot_condition<E: SqlExecutor>(
+  provider: &E,
+  collection: &str,
+  id: &str,
+  expected: &Value,
+  args: &mut Vec<Value>,
+) -> OrmResult<String> {
+  if provider.dialect() != crate::sql::types::SqlDialect::SQLite {
+    return Err(OrmError::NotSupported("Conditional row writes".into()));
+  }
+  let conflict =
+    || OrmError::InvalidInput("Row changed or unavailable. Reload before trying again.".into());
+  let original = expected.as_object().ok_or_else(conflict)?;
+  let key = original.get("id").ok_or_else(conflict)?;
+  if !matches!(key, Value::String(_) | Value::Number(_))
+    || key
+      .as_str()
+      .map_or_else(|| key.to_string() != id, |s| s != id)
+  {
+    return Err(conflict());
+  }
+  // Repeat the identity and full snapshot checks inside the write. A second
+  // connection can commit after the editor's initial read.
+  let table = provider.quote_identifier(collection);
+  let mut checks = vec![
+    format!("(SELECT count(*) FROM {table} WHERE id = ?) = 1"),
+    "(SELECT count(*) FROM pragma_table_xinfo(?) WHERE hidden != 1) = ?".into(),
+  ];
+  args.extend([
+    key.clone(),
+    Value::String(collection.into()),
+    Value::from(original.len()),
+  ]);
+  for (field, value) in original {
+    let col = provider.quote_identifier(field);
+    checks.push(format!(
+      "typeof({col}) = typeof(?) AND {col} COLLATE BINARY IS ?"
+    ));
+    args.extend([value.clone(), value.clone()]);
+  }
+  Ok(checks.join(" AND "))
+}
+
 #[async_trait]
 impl<E: SqlExecutor> Storage for E {
   async fn insert(&self, collection: &str, mut doc: Value) -> OrmResult<Value> {
@@ -173,47 +216,37 @@ impl<E: SqlExecutor> Storage for E {
     expected: &Value,
     doc: Value,
   ) -> OrmResult<Value> {
-    if self.dialect() != crate::sql::types::SqlDialect::SQLite {
-      return Err(OrmError::NotSupported("Conditional row updates".into()));
-    }
-    let conflict =
-      || OrmError::InvalidInput("Row changed or unavailable. Reload before saving again.".into());
-    let original = expected.as_object().ok_or_else(conflict)?;
-    let key = original.get("id").ok_or_else(conflict)?;
-    if !matches!(key, Value::String(_) | Value::Number(_))
-      || key
-        .as_str()
-        .map_or_else(|| key.to_string() != id, |s| s != id)
-      || doc.get("id").is_some_and(|new| new != key)
+    if doc
+      .get("id")
+      .is_some_and(|new| Some(new) != expected.get("id"))
     {
-      return Err(conflict());
-    }
-    // Repeat the identity and full snapshot checks inside the write. A second
-    // connection can commit after the editor's initial read.
-    let table = self.quote_identifier(collection);
-    let (set, mut args) = self.query_builder().build_set_clause(&doc, &["id"])?;
-    let set = set.join(", ");
-    let mut checks = vec![
-      format!("(SELECT count(*) FROM {table} WHERE id = ?) = 1"),
-      "(SELECT count(*) FROM pragma_table_xinfo(?) WHERE hidden != 1) = ?".into(),
-    ];
-    args.extend([
-      key.clone(),
-      Value::String(collection.into()),
-      Value::from(original.len()),
-    ]);
-    for (field, value) in original {
-      let col = self.quote_identifier(field);
-      checks.push(format!(
-        "typeof({col}) = typeof(?) AND {col} COLLATE BINARY IS ?"
+      return Err(OrmError::InvalidInput(
+        "The row ID cannot be changed.".into(),
       ));
-      args.extend([value.clone(), value.clone()]);
     }
+    let (set, mut args) = self.query_builder().build_set_clause(&doc, &["id"])?;
+    let predicate = snapshot_condition(self, collection, id, expected, &mut args)?;
+    let table = self.quote_identifier(collection);
     let sql = format!(
-      "UPDATE {table} SET {set} WHERE {} RETURNING *",
-      checks.join(" AND ")
+      "UPDATE {table} SET {} WHERE {predicate} RETURNING *",
+      set.join(", ")
     );
-    self.query(&sql, args).await?.pop().ok_or_else(conflict)
+    self.query(&sql, args).await?.pop().ok_or_else(|| {
+      OrmError::InvalidInput("Row changed or unavailable. Reload before saving again.".into())
+    })
+  }
+
+  async fn delete_if_unchanged(
+    &self,
+    collection: &str,
+    id: &str,
+    expected: &Value,
+  ) -> OrmResult<bool> {
+    let mut args = Vec::new();
+    let predicate = snapshot_condition(self, collection, id, expected, &mut args)?;
+    let table = self.quote_identifier(collection);
+    let sql = format!("DELETE FROM {table} WHERE {predicate} RETURNING id");
+    Ok(self.query(&sql, args).await?.len() == 1)
   }
 
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
