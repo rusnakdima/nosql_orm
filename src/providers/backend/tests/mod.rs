@@ -224,6 +224,16 @@ async fn an_unknown_backend_name_is_an_input_error() {
 }
 
 #[tokio::test]
+#[cfg(not(feature = "sql-sqlite"))]
+async fn omitted_sqlite_refuses_before_creating_a_file_or_json_store() {
+  let root = tempfile::tempdir().unwrap();
+  let path = root.path().join("stock.sqlite");
+  let result = connect_by_name("sqlite", path.to_str().unwrap()).await;
+  assert!(matches!(result, Err(OrmError::NotSupported(message)) if message.contains("sqlite")));
+  assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn a_backend_without_its_feature_reports_it() {
   let cases = [
     (
