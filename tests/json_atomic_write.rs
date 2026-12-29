@@ -304,3 +304,35 @@ async fn unreadable_collection_leaves_no_partial_snapshot() {
   let tx = db.begin_transaction().await.unwrap();
   db.rollback_transaction(tx).await.unwrap();
 }
+
+#[tokio::test]
+async fn invalid_later_target_keeps_stock_and_history_together_until_retry() {
+  let dir = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(dir.path()).await.unwrap();
+  let lot = json!({"id":"a","quantity":1});
+  let event = json!({"id":"move","quantity":2});
+  db.insert("lots", lot.clone()).await.unwrap();
+  db.insert("zones", json!({"id":"pantry"})).await.unwrap();
+  let tx = db.begin_transaction().await.unwrap();
+  db.patch("lots", "a", json!({"quantity":2})).await.unwrap();
+  db.insert("events", event.clone()).await.unwrap();
+
+  // The invalid target sorts after lots, so a one-file-at-a-time check
+  // would restore the old quantity but leave its new event on disk.
+  let blocked = dir.path().join("zones.json");
+  std::fs::remove_file(&blocked).unwrap();
+  std::fs::create_dir(&blocked).unwrap();
+  assert!(db.rollback_transaction(tx.clone()).await.is_err());
+  assert!(db.is_transaction_active().await.unwrap());
+  db.clear_cache().await.unwrap();
+  assert_eq!(db.find_all("lots").await.unwrap()[0]["quantity"], 2);
+  assert_eq!(db.find_all("events").await.unwrap(), vec![event]);
+
+  std::fs::remove_dir(&blocked).unwrap();
+  db.rollback_transaction(tx).await.unwrap();
+  drop(db);
+  let reopened = JsonProvider::new(dir.path()).await.unwrap();
+  assert_eq!(reopened.find_all("lots").await.unwrap(), vec![lot]);
+  assert!(reopened.find_all("events").await.unwrap().is_empty());
+  assert_eq!(reopened.find_all("zones").await.unwrap()[0]["id"], "pantry");
+}

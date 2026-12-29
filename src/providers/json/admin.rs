@@ -269,10 +269,17 @@ impl TransactionControl for JsonProvider {
     let mut created = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
       let path = entry.path();
-      if path.extension().and_then(|e| e.to_str()) == Some("json")
-        && entry.file_type().await?.is_file()
-        && !snapshot.files.contains_key(&entry.file_name())
-      {
+      if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        continue;
+      }
+      // Validate every existing destination before restoring the first one.
+      // A missing file is legitimate after a transactional drop or rename.
+      let original = snapshot.files.contains_key(&entry.file_name());
+      if !entry.file_type().await?.is_file() {
+        if original {
+          return Err(OrmError::Transaction("Invalid JSON rollback target".into()));
+        }
+      } else if !original {
         created.push(path);
       }
     }
