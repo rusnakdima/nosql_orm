@@ -94,6 +94,20 @@ impl CouchDbProvider {
     rb
   }
 
+  // An HTTP refusal is distinct from an offline server. Never include
+  // response bodies or the request URL in a connection-test error.
+  fn probe_status(status: reqwest::StatusCode) -> OrmResult<bool> {
+    match status {
+      reqwest::StatusCode::UNAUTHORIZED => Err(OrmError::Connection(
+        "CouchDB rejected the credentials (401). Check the username and password.".into(),
+      )),
+      reqwest::StatusCode::FORBIDDEN => Err(OrmError::Connection(
+        "CouchDB denied access (403). Check the account permissions.".into(),
+      )),
+      _ => Ok(status.is_success()),
+    }
+  }
+
   async fn ensure_db(&self, db: &str) -> OrmResult<()> {
     crate::utils::validate_collection_simple(db)?;
     let resp = self
@@ -420,7 +434,7 @@ impl Storage for CouchDbProvider {
 
   async fn health_check(&self) -> OrmResult<bool> {
     let resp = self.request(reqwest::Method::GET, "").send().await;
-    Ok(resp.map(|r| r.status().is_success()).unwrap_or(false))
+    resp.map_or(Ok(false), |r| Self::probe_status(r.status()))
   }
 }
 
@@ -603,7 +617,7 @@ impl AdminCommands for CouchDbProvider {
     let started = std::time::Instant::now();
     let resp = self.request(reqwest::Method::GET, "").send().await;
     match resp {
-      Ok(r) if r.status().is_success() => Ok(ConnectionHealth {
+      Ok(r) if Self::probe_status(r.status())? => Ok(ConnectionHealth {
         healthy: true,
         latency_ms: Some(started.elapsed().as_millis() as u64),
         server_version: None,
