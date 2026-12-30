@@ -80,6 +80,23 @@ fn restore_file(
   result.and(clear())
 }
 
+fn validate_batch_name(name: &str) -> OrmResult<()> {
+  validate_collection_name(name)?;
+  if name.starts_with('_') {
+    return Err(OrmError::InvalidInput("Reserved collection".into()));
+  }
+  Ok(())
+}
+
+fn destination_metadata(target: &Path) -> OrmResult<Option<fs::Metadata>> {
+  match fs::symlink_metadata(target) {
+    Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Ok(Some(meta)),
+    Ok(_) => Err(OrmError::Transaction("Invalid batch destination".into())),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.into()),
+  }
+}
+
 fn restore(dir: &Path) -> OrmResult<()> {
   let undo = dir.join(UNDO);
   if !fs::symlink_metadata(&undo)?.is_dir() {
@@ -90,10 +107,20 @@ fn restore(dir: &Path) -> OrmResult<()> {
     return Err(OrmError::Transaction("Invalid undo manifest".into()));
   }
   let names: BTreeMap<String, bool> = serde_json::from_slice(&fs::read(manifest)?)?;
+  // Check the whole rollback before removing a newly installed ledger or
+  // replacing any live collection. Leave the journal intact for repair.
   for (name, existed) in &names {
-    validate_collection_name(name)?;
-    if *existed && !fs::symlink_metadata(undo.join(format!("{name}.json")))?.is_file() {
-      return Err(OrmError::Transaction("Invalid undo entry".into()));
+    validate_batch_name(name)?;
+    let file = format!("{name}.json");
+    destination_metadata(&dir.join(&file))?;
+    if *existed {
+      let prior = undo.join(file);
+      if !fs::symlink_metadata(&prior)?.is_file() {
+        return Err(OrmError::Transaction("Invalid undo entry".into()));
+      }
+      let input = std::io::BufReader::new(fs::File::open(prior)?);
+      serde_json::from_reader::<_, Vec<Value>>(input)
+        .map_err(|_| OrmError::Transaction("Invalid undo collection".into()))?;
     }
   }
   for (name, existed) in names {
@@ -138,15 +165,8 @@ fn persist(dir: &Path, rows: &BTreeMap<String, Vec<Value>>) -> OrmResult<()> {
     for (name, records) in rows {
       let file = format!("{name}.json");
       let target = dir.join(&file);
-      let metadata = match fs::symlink_metadata(&target) {
-        Ok(meta) => Some(meta),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-      };
-      if let Some(meta) = &metadata {
-        if !meta.is_file() || meta.permissions().readonly() {
-          return Err(OrmError::Transaction("Invalid batch destination".into()));
-        }
+      let metadata = destination_metadata(&target)?;
+      if metadata.is_some() {
         // Also refuses a separately mounted destination before any rename.
         snapshot(&target, &stage.join(&file))?;
       }
@@ -215,10 +235,7 @@ impl JsonProvider {
     let dir = self.collections_dir();
     require_recovered(&dir)?;
     for name in names {
-      validate_collection_name(name)?;
-      if name.starts_with('_') {
-        return Err(OrmError::InvalidInput("Reserved collection".into()));
-      }
+      validate_batch_name(name)?;
       self.ensure_loaded(name).await?;
     }
     let mut cache = self.cache.clone().write_owned().await;
@@ -261,6 +278,45 @@ impl JsonProvider {
       .map_err(|e| OrmError::Transaction(e.to_string()))??;
     }
     Ok(result)
+  }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn interrupted_batch_checks_all_stock_files_before_removing_history() {
+  use crate::provider::Storage;
+  let root = tempfile::tempdir().unwrap();
+  let undo = root.path().join(UNDO);
+  let events = root.path().join("events.json");
+  let lots = root.path().join("lots.json");
+  let prior = undo.join("lots.json");
+  let original = br#"[{"id":"tea","quantity":3}]"#;
+  let installed = br#"[{"id":"tea","quantity":2}]"#;
+  let ledger = br#"[{"id":"adjust","lot_id":"tea"}]"#;
+  fs::create_dir(&undo).unwrap();
+  fs::write(undo.join("manifest"), br#"{"events":false,"lots":true}"#).unwrap();
+  fs::write(&events, ledger).unwrap();
+  fs::write(&prior, original).unwrap();
+  fs::create_dir(&lots).unwrap();
+  assert!(JsonProvider::new(root.path()).await.is_err());
+  assert_eq!(fs::read(&events).unwrap(), ledger);
+  assert_eq!(fs::read(&prior).unwrap(), original);
+  fs::remove_dir(&lots).unwrap();
+  fs::write(&lots, installed).unwrap();
+  for corrupt in ["[", "{}"] {
+    fs::write(&prior, corrupt).unwrap();
+    assert!(JsonProvider::new(root.path()).await.is_err());
+    assert_eq!(fs::read(&events).unwrap(), ledger);
+    assert_eq!(fs::read(&lots).unwrap(), installed);
+    assert_eq!(fs::read_to_string(&prior).unwrap(), corrupt);
+  }
+  fs::write(&prior, original).unwrap();
+  for _ in 0..2 {
+    let db = JsonProvider::new(root.path()).await.unwrap();
+    assert_eq!(db.find_all("lots").await.unwrap()[0]["quantity"], 3);
+    assert_eq!(db.count("events", None).await.unwrap(), 0);
+    assert!(!events.exists());
+    assert!(!undo.exists());
   }
 }
 
