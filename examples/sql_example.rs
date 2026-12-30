@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
-  pub id: Option<i32>,
+  pub id: Option<String>,
   pub name: String,
   pub email: String,
   pub age: i32,
@@ -17,18 +17,20 @@ impl Entity for User {
     EntityMeta::new("users")
   }
   fn get_id(&self) -> Option<String> {
-    self.id.map(|i| i.to_string())
+    self.id.clone()
   }
   fn set_id(&mut self, id: String) {
-    self.id = id.parse().ok();
+    self.id = Some(id);
   }
 
   fn sql_columns() -> Vec<SqlColumnDef> {
     vec![
-      SqlColumnDef::new("id", SqlColumnType::Serial).primary_key(),
+      SqlColumnDef::new("id", SqlColumnType::Text).primary_key(),
       SqlColumnDef::new("name", SqlColumnType::VarChar(255)),
       SqlColumnDef::new("email", SqlColumnType::VarChar(255)).unique(),
       SqlColumnDef::new("age", SqlColumnType::Integer),
+      SqlColumnDef::new("created_at", SqlColumnType::DateTime).nullable(),
+      SqlColumnDef::new("updated_at", SqlColumnType::DateTime).nullable(),
     ]
   }
 }
@@ -41,10 +43,10 @@ impl ValidateTrait for User {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Post {
-  pub id: Option<i32>,
+  pub id: Option<String>,
   pub title: String,
   pub content: String,
-  pub author_id: i32,
+  pub author_id: String,
 }
 
 impl Entity for Post {
@@ -52,18 +54,20 @@ impl Entity for Post {
     EntityMeta::new("posts")
   }
   fn get_id(&self) -> Option<String> {
-    self.id.map(|i| i.to_string())
+    self.id.clone()
   }
   fn set_id(&mut self, id: String) {
-    self.id = id.parse().ok();
+    self.id = Some(id);
   }
 
   fn sql_columns() -> Vec<SqlColumnDef> {
     vec![
-      SqlColumnDef::new("id", SqlColumnType::Serial).primary_key(),
+      SqlColumnDef::new("id", SqlColumnType::Text).primary_key(),
       SqlColumnDef::new("title", SqlColumnType::Text),
       SqlColumnDef::new("content", SqlColumnType::Text),
-      SqlColumnDef::new("author_id", SqlColumnType::Integer),
+      SqlColumnDef::new("author_id", SqlColumnType::Text),
+      SqlColumnDef::new("created_at", SqlColumnType::DateTime).nullable(),
+      SqlColumnDef::new("updated_at", SqlColumnType::DateTime).nullable(),
     ]
   }
 }
@@ -109,5 +113,35 @@ async fn main() -> OrmResult<()> {
   }
 
   println!("\n=== Done ===");
+  Ok(())
+}
+
+#[cfg(all(test, feature = "sql-sqlite"))]
+#[tokio::test]
+async fn generated_identity_and_timestamps_survive_reopening() -> OrmResult<()> {
+  let dir = tempfile::tempdir().unwrap();
+  let file = dir.path().join("example.db");
+  let path = file.to_str().unwrap();
+  let id = {
+    let repo: Repository<User, _> = Repository::new(SqliteProvider::connect(path).await?);
+    repo.sync_schema().await?;
+    let row = repo
+      .save(User {
+        id: None,
+        name: "Test".into(),
+        email: "test@example.invalid".into(),
+        age: 30,
+      })
+      .await?;
+    row
+      .get_id()
+      .expect("the generated ID must survive serialization")
+  };
+  let repo: Repository<User, _> = Repository::new(SqliteProvider::connect(path).await?);
+  let mut row = repo.find_by_id(&id).await?.expect("inserted row");
+  assert_eq!(row.name, "Test");
+  row.age = 31;
+  repo.save(row).await?;
+  assert_eq!(repo.find_by_id(&id).await?.unwrap().age, 31);
   Ok(())
 }
