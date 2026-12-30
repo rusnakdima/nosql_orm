@@ -13,20 +13,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 fn parse_base(input: &str) -> (String, Option<(String, String)>, Option<String>) {
-  // returns base, basic creds, api key
-  if let Ok(url) = reqwest::Url::parse(input) {
-    let user = url.username().to_string();
-    let pass = url.password().unwrap_or("").to_string();
-    let has = !user.is_empty();
-    let mut clean = url.clone();
-    let _ = clean.set_username("");
-    let _ = clean.set_password(None);
-    let base = clean.to_string().trim_end_matches('/').to_string();
-    let creds = if has { Some((user, pass)) } else { None };
-    (base, creds, None)
-  } else {
-    (input.trim_end_matches('/').to_string(), None, None)
-  }
+  let (base, creds) = kv_common::parse_http_base(input);
+  (base, creds, None)
 }
 
 #[derive(Clone)]

@@ -8,6 +8,24 @@ use crate::query::Filter;
 use crate::utils::{compare_values, generate_id};
 use serde_json::Value;
 
+// HTTP providers share URL normalization only. Keep each provider's
+// option precedence, API keys and server errors at its own boundary.
+#[cfg(any(feature = "couchdb", feature = "elasticsearch"))]
+pub(super) fn parse_http_base(input: &str) -> (String, Option<(String, String)>) {
+  let Ok(mut url) = reqwest::Url::parse(input) else {
+    return (input.trim_end_matches('/').to_string(), None);
+  };
+  let creds = (!url.username().is_empty()).then(|| {
+    (
+      url.username().to_string(),
+      url.password().unwrap_or_default().to_string(),
+    )
+  });
+  let _ = url.set_username("");
+  let _ = url.set_password(None);
+  (url.as_str().trim_end_matches('/').to_string(), creds)
+}
+
 // One rule for collection names, shared by every file-backed provider: a
 // name is a single path component. Kept deliberately strict (no `/` even for
 // the tree provider, whose collections are directories) so a name can never
@@ -101,4 +119,29 @@ pub fn select_documents(
   sort_asc: bool,
 ) -> Vec<Value> {
   DocumentSelector::select(documents, filter, skip, limit, sort_by, sort_asc)
+}
+
+#[cfg(all(test, any(feature = "couchdb", feature = "elasticsearch")))]
+pub(super) fn assert_http_cases(parse: impl Fn(&str) -> (String, Option<(String, String)>)) {
+  for (input, base, credentials) in [
+    ("", "", None),
+    ("not a URL///", "not a URL", None),
+    ("http://localhost:bad/", "http://localhost:bad", None),
+    ("https://EXAMPLE.org///", "https://example.org", None),
+    ("http://:ignored@localhost/", "http://localhost", None),
+    (
+      "https://user@localhost/чай/",
+      "https://localhost/%D1%87%D0%B0%D0%B9",
+      Some(("user", "")),
+    ),
+    (
+      "http://user:p%40ss@[::1]:9200/path/?q=1#part",
+      "http://[::1]:9200/path/?q=1#part",
+      Some(("user", "p%40ss")),
+    ),
+  ] {
+    let (actual, creds) = parse(input);
+    assert_eq!(actual, base);
+    assert_eq!(creds, credentials.map(|(u, p)| (u.into(), p.into())));
+  }
 }

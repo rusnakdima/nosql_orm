@@ -5,31 +5,12 @@ use crate::provider::{
   IndexInfo, ProviderCapabilities, RawResult, SchemaIntrospection, Storage, TransactionControl,
   TransactionId,
 };
-use crate::providers::kv_common;
+use crate::providers::kv_common::{self, parse_http_base as parse_base};
 use crate::query::Filter;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
-
-fn parse_base(input: &str) -> (String, Option<(String, String)>) {
-  if let Ok(url) = reqwest::Url::parse(input) {
-    let user = url.username().to_string();
-    let pass = url.password().unwrap_or("").to_string();
-    let has = !user.is_empty();
-    let mut clean = url.clone();
-    let _ = clean.set_username("");
-    let _ = clean.set_password(None);
-    let base = clean.to_string().trim_end_matches('/').to_string();
-    if has {
-      (base, Some((user, pass)))
-    } else {
-      (base, None)
-    }
-  } else {
-    (input.trim_end_matches('/').to_string(), None)
-  }
-}
 
 #[derive(Clone)]
 pub struct CouchDbProvider {
