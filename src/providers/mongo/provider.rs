@@ -334,6 +334,46 @@ impl Storage for MongoProvider {
     Ok(doc)
   }
 
+  async fn update_if_unchanged(
+    &self,
+    collection: &str,
+    id: &str,
+    expected: &Value,
+    doc: Value,
+  ) -> OrmResult<Value> {
+    let coll = self.db.collection::<Document>(collection);
+    let stale = || OrmError::Provider("Conditional update refused: row changed".into());
+    let prior = coll
+      .find_one(doc! { "_id": id }, None)
+      .await?
+      .ok_or_else(stale)?;
+    if &Self::bson_to_json(prior.clone())? != expected {
+      return Err(stale());
+    }
+    if doc.get("id").is_some_and(|v| v != id) || doc.get("_id").is_some_and(|v| v != id) {
+      return Err(OrmError::InvalidInput("Cannot change row identity".into()));
+    }
+    self.validate_manifest_write(collection, &doc).await?;
+    let mut replacement = Self::json_to_bson(doc.clone())?;
+    replacement.remove("id");
+    replacement.remove("_id");
+    // Match the server's original BSON field order, including nested objects.
+    // Treat stored workflow expressions as values, never as query operators.
+    let query = doc! {
+      "_id": id,
+      "$expr": { "$eq": ["$$ROOT", { "$literal": prior }] }
+    };
+    if coll
+      .replace_one(query, replacement, None)
+      .await?
+      .matched_count
+      != 1
+    {
+      return Err(stale());
+    }
+    Ok(doc)
+  }
+
   async fn patch(&self, collection: &str, id: &str, patch: Value) -> OrmResult<Value> {
     let coll = self.db.collection::<Document>(collection);
     // The shared patch rule: `$inc` increments, every other key is set.
