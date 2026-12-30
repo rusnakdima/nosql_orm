@@ -183,8 +183,9 @@ fn persist(dir: &Path, rows: &BTreeMap<String, Vec<Value>>) -> OrmResult<()> {
 }
 
 impl JsonProvider {
-  /// Mutate only the named collections under one writer gate. Structured
-  /// stores require cross-collection validation and fail closed here.
+  /// Mutate only the named collections under one writer gate. Keep every
+  /// requested key, even when clearing a collection or leaving it unchanged.
+  /// Structured stores require cross-collection validation and fail closed here.
   pub async fn edit_batch<T: Send>(
     &self,
     names: &[&str],
@@ -229,6 +230,10 @@ impl JsonProvider {
       rows.insert(name.to_string(), values.clone());
     }
     let result = edit(&mut rows)?;
+    // Removing a key would silently commit the remaining half of a batch.
+    if names.iter().any(|name| !rows.contains_key(*name)) {
+      return Err(OrmError::InvalidInput("Missing batch target".into()));
+    }
     if rows.keys().any(|k| !names.contains(&k.as_str())) {
       return Err(OrmError::InvalidInput("Unexpected batch target".into()));
     }
@@ -291,4 +296,77 @@ fn android_snapshot_is_private_exclusive_and_reusable_after_restore() {
       0o600
     );
   }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn missing_batch_target_cannot_commit_only_the_stock_change() {
+  use crate::provider::Storage;
+  use serde_json::json;
+
+  let root = tempfile::tempdir().unwrap();
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  let original = db
+    .insert("lots", json!({"id":"tea","quantity":3}))
+    .await
+    .unwrap();
+  let names = ["lots", "events"];
+  let rejected = db
+    .edit_batch(&names, |rows| {
+      rows.get_mut("lots").unwrap()[0]["quantity"] = json!(2);
+      rows.remove("events");
+      Ok(())
+    })
+    .await;
+  assert!(
+    matches!(rejected, Err(OrmError::InvalidInput(_))),
+    "{rejected:?}"
+  );
+  assert_eq!(
+    db.find_by_id("lots", "tea").await.unwrap(),
+    Some(original.clone())
+  );
+  drop(db);
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  assert_eq!(db.find_by_id("lots", "tea").await.unwrap(), Some(original));
+  assert_eq!(db.count("events", None).await.unwrap(), 0);
+
+  let adjust = |rows: &mut BTreeMap<String, Vec<Value>>| {
+    let lot = &mut rows.get_mut("lots").unwrap()[0];
+    if lot["quantity"] == 2 {
+      return Ok(false);
+    }
+    lot["quantity"] = json!(2);
+    rows
+      .get_mut("events")
+      .unwrap()
+      .push(json!({"id":"adjust","lot_id":"tea"}));
+    Ok(true)
+  };
+  // Two callers with the same request may race. One wins, and the other
+  // either sees a busy store or observes the already applied quantity.
+  let peer = JsonProvider::new(root.path()).await.unwrap();
+  let (first, second) = tokio::join!(
+    db.edit_batch(&names, adjust),
+    peer.edit_batch(&names, adjust)
+  );
+  let mut commits = 0;
+  for result in [first, second] {
+    match result {
+      Ok(true) => commits += 1,
+      Ok(false) => {}
+      Err(OrmError::Transaction(message)) if message == "Store busy" => {}
+      other => panic!("Unexpected batch result: {other:?}"),
+    }
+  }
+  assert_eq!(commits, 1);
+  drop(peer);
+  drop(db);
+  let db = JsonProvider::new(root.path()).await.unwrap();
+  assert!(!db.edit_batch(&names, adjust).await.unwrap());
+  assert_eq!(
+    db.find_by_id("lots", "tea").await.unwrap().unwrap()["quantity"],
+    2
+  );
+  assert_eq!(db.count("events", None).await.unwrap(), 1);
 }
