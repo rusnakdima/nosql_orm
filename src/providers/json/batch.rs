@@ -7,6 +7,15 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const UNDO: &str = ".orm-undo-v1";
 
+// A failed install can leave the undo journal behind even in a running
+// process. A later write could be acknowledged and then lost on reopen.
+pub(super) fn require_recovered(dir: &Path) -> OrmResult<()> {
+  if dir.join(UNDO).try_exists()? {
+    return Err(OrmError::Transaction("Reopen to recover batch".into()));
+  }
+  Ok(())
+}
+
 #[cfg(not(target_os = "android"))]
 fn snapshot(source: &Path, destination: &Path) -> std::io::Result<()> {
   fs::hard_link(source, destination)
@@ -142,14 +151,7 @@ fn persist(dir: &Path, rows: &BTreeMap<String, Vec<Value>>) -> OrmResult<()> {
         snapshot(&target, &stage.join(&file))?;
       }
       names.insert(name, metadata.is_some());
-      let mut options = fs::OpenOptions::new();
-      options.create_new(true).write(true);
-      #[cfg(unix)]
-      {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        // Never widen an existing collection when installing its replacement.
-        options.mode(metadata.map_or(0o600, |m| m.permissions().mode() & 0o777));
-      }
+      let options = JsonProvider::replacement_options(metadata.as_ref(), 0o600);
       let out = options.open(stage.join(format!("new-{name}")))?;
       serde_json::to_writer_pretty(&out, records)?;
       out.sync_all()?;
@@ -211,9 +213,7 @@ impl JsonProvider {
       .try_write_owned()
       .map_err(|_| OrmError::Transaction("Store busy".into()))?;
     let dir = self.collections_dir();
-    if dir.join(UNDO).try_exists()? {
-      return Err(OrmError::Transaction("Reopen to recover batch".into()));
-    }
+    require_recovered(&dir)?;
     for name in names {
       validate_collection_name(name)?;
       if name.starts_with('_') {

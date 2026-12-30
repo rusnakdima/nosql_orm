@@ -146,6 +146,8 @@ impl TransactionControl for JsonProvider {
         })
       })
       .transpose()?;
+    let collections_dir = self.collections_dir();
+    super::batch::require_recovered(&collections_dir)?;
     let id = TransactionId::new(uuid::Uuid::new_v4().to_string());
     // Create a backup directory for rollback
     let backup_dir = self.base_dir.join(format!(".tx_backup_{}", id.0));
@@ -155,7 +157,6 @@ impl TransactionControl for JsonProvider {
 
     let _cache = self.cache.read().await;
     // Snapshot the directory the provider actually writes collections to.
-    let collections_dir = self.collections_dir();
     let capture = async {
       let mut files = std::collections::BTreeMap::new();
       let mut entries = tokio::fs::read_dir(&collections_dir)

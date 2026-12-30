@@ -177,6 +177,8 @@ impl JsonProvider {
     }
 
     let path = self.validated_collection_path(collection).await?;
+    // Never cache a partially installed collection after a failed rollback.
+    super::batch::require_recovered(&self.collections_dir())?;
     let records: Vec<Value> = if path.exists() {
       let raw = tokio::fs::read_to_string(&path).await?;
       serde_json::from_str(&raw)?
@@ -194,22 +196,18 @@ impl JsonProvider {
   pub(super) async fn write_permit(
     &self,
   ) -> OrmResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-    let Some(root) = &self.root_lock else {
-      return Ok(None);
+    let permit = match &self.root_lock {
+      Some(root) if self.transaction_state.lock().await.is_none() => {
+        Some(root.snapshot_gate.clone().try_read_owned().map_err(|_| {
+          OrmError::Transaction(
+            "Another JSON transaction is active. Retry after it completes.".into(),
+          )
+        })?)
+      }
+      _ => None,
     };
-    if self.transaction_state.lock().await.is_some() {
-      return Ok(None);
-    }
-    root
-      .snapshot_gate
-      .clone()
-      .try_read_owned()
-      .map(Some)
-      .map_err(|_| {
-        OrmError::Transaction(
-          "Another JSON transaction is active. Retry after it completes.".into(),
-        )
-      })
+    super::batch::require_recovered(&self.collections_dir())?;
+    Ok(permit)
   }
 
   // Serialize read-modify-write, including validation, across provider clones.
@@ -230,6 +228,24 @@ impl JsonProvider {
     self
       .commit_records(collection, guard, |rows| Ok(((), rows.is_some())))
       .await
+  }
+
+  // Stage with the existing private mode from creation, even before rename.
+  // New files retain each write path's historical umask-filtered default.
+  pub(super) fn replacement_options(
+    metadata: Option<&std::fs::Metadata>,
+    new_mode: u32,
+  ) -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+      options.mode(metadata.map_or(new_mode, |m| m.permissions().mode() & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = (metadata, new_mode);
+    options
   }
 
   // Stage a single collection. Publish it to readers only after rename succeeds.
@@ -260,7 +276,13 @@ impl JsonProvider {
         std::fs::create_dir_all(parent)?;
       }
       let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-      let mut file = std::fs::File::create_new(&tmp)?;
+      let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Some(meta),
+        Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+      };
+      let mut file = Self::replacement_options(metadata.as_ref(), 0o666).open(&tmp)?;
       let written = (|| -> OrmResult<()> {
         use std::io::Write;
         let mut out = std::io::BufWriter::new(&mut file);
