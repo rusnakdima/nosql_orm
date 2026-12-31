@@ -1,3 +1,4 @@
+mod scoped;
 use crate::error::{map_err_connection, OrmError, OrmResult};
 use crate::nosql_index::{NosqlIndex, NosqlIndexInfo};
 use crate::provider::{
@@ -27,6 +28,7 @@ use crate::providers::mongo::indexes::{build_index_keys, build_index_options};
 
 #[derive(Clone)]
 pub struct MongoProvider {
+  client: mongodb::Client,
   db: Database,
   admin: Database,
   // Optional 3NF contract; collections absent from it behave as before.
@@ -44,6 +46,7 @@ impl MongoProvider {
     Ok(Self {
       db: client.database(db_name.as_ref()),
       admin: client.database("admin"),
+      client,
       structure_manifest: Arc::new(RwLock::new(None)),
     })
   }
