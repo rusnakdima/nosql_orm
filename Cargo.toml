@@ -204,6 +204,11 @@ path = "examples/mongo_example.rs"
 required-features = ["mongo"]
 
 [[example]]
+name = "replica_fixture"
+path = "examples/replica_fixture.rs"
+required-features = ["mongo"]
+
+[[example]]
 name = "sql_example"
 path = "examples/sql_example.rs"
 required-features = ["sql-sqlite"]
