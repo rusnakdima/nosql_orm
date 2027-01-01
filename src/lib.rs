@@ -35,6 +35,8 @@ pub use transactions::{mongo_tx, redis_tx, write_buffer};
 
 mod foundation;
 pub use foundation::{document, error, utils};
+#[cfg(target_os = "linux")]
+pub use foundation::replacement;
 
 mod model;
 pub use model::{field_meta, model_helper, soft_delete, timestamps};

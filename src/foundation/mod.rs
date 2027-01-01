@@ -2,5 +2,7 @@
 // JSON document store that every other module builds on.
 
 pub mod document;
+#[cfg(target_os = "linux")]
+pub mod replacement;
 pub mod error;
 pub mod utils;
