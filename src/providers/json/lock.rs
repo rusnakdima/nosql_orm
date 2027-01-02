@@ -27,6 +27,8 @@ use crate::error::{OrmError, OrmResult};
 // in the registry so a racing local opener can take over the same OS lock.
 struct Entry {
   owner: Weak<RootLock>,
+  #[cfg(unix)]
+  owner_pid: u32,
   _file: File,
 }
 
@@ -67,7 +69,19 @@ impl Drop for RootLock {
       .get(&self.key)
       .is_some_and(|entry| std::ptr::eq(entry.owner.as_ptr(), self))
     {
-      registry.remove(&self.key);
+      let entry = registry.remove(&self.key);
+      // A fork concurrent with the final drop can retain the same open
+      // file description until exec. Release our claim under the registry
+      // mutex, before another local opener can create a new description.
+      // A child dropping an inherited guard must never unlock its parent.
+      #[cfg(unix)]
+      if let Some(entry) = entry {
+        if entry.owner_pid == std::process::id() {
+          let _ = entry._file.unlock();
+        }
+      }
+      #[cfg(not(unix))]
+      drop(entry);
     }
   }
 }
@@ -227,8 +241,14 @@ pub(super) fn acquire(root: &Path) -> OrmResult<Arc<RootLock>> {
     key,
     Entry {
       owner: Arc::downgrade(&lock),
+      #[cfg(unix)]
+      owner_pid: std::process::id(),
       _file: file,
     },
   );
   Ok(lock)
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/descriptor.rs"]
+mod descriptor;
