@@ -105,3 +105,32 @@ fn sql_dialect_resolver_wrappers_match_the_new_associated_functions() {
     );
   }
 }
+
+#[cfg(feature = "sql-sqlite")]
+#[tokio::test]
+async fn sqlite_statement_failure_keeps_the_open_connection_usable() {
+  use super::SqliteProvider;
+  use crate::{error::OrmError, provider::AdminCommands};
+
+  let db = SqliteProvider::connect(":memory:").await.unwrap();
+  let failure = db
+    .execute_raw("SELECT * FROM missing_fixture", vec![])
+    .await;
+  assert!(matches!(failure, Err(OrmError::Query(reason)) if reason.contains("missing_fixture")));
+  let result = db
+    .execute_raw("SELECT 7 AS qty, 8 AS price", vec![])
+    .await
+    .unwrap();
+  assert_eq!(result.columns, ["qty", "price"]);
+  assert_eq!(
+    result.rows,
+    [vec![serde_json::json!(7), serde_json::json!(8)]]
+  );
+  let missing = tempfile::tempdir().unwrap();
+  let absent = missing.path().join("absent.db");
+  assert!(matches!(
+    SqliteProvider::open(absent.to_str().unwrap(), true).await,
+    Err(OrmError::Connection(_))
+  ));
+  assert!(!absent.exists());
+}

@@ -115,7 +115,20 @@ impl SqliteProvider {
     })
     .await
     .map_err(|e| OrmError::Connection(format!("Task join error: {}", e)))?;
-    result.map_err(|e| OrmError::Connection(format!("SQLite error: {}", e)))
+    // A rejected statement leaves the connection usable. Keep file failures
+    // distinct so callers do not advise reconnecting for a missing table.
+    result.map_err(|error| {
+      use rusqlite::ErrorCode;
+      match error.sqlite_error_code() {
+        Some(
+          ErrorCode::CannotOpen
+          | ErrorCode::SystemIoFailure
+          | ErrorCode::NotADatabase
+          | ErrorCode::DatabaseCorrupt,
+        ) => OrmError::Connection(format!("SQLite error: {error}")),
+        _ => OrmError::query(error),
+      }
+    })
   }
 
   async fn list_sqlite_indexes(&self, collection: &str) -> OrmResult<Vec<IndexInfo>> {

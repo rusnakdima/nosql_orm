@@ -1,6 +1,6 @@
 use super::rewrites::{
   escape_literal_question_marks, is_insert_statement, mutation_target, parse_json_document,
-  split_userinfo, translate_statement, ChParam,
+  split_database, split_userinfo, translate_statement, ChParam,
 };
 // ClickHouse provider on the official `clickhouse` HTTP crate.
 //
@@ -33,7 +33,11 @@ impl ClickHouseProvider {
   // crate takes them as separate calls, so they are split off here.
   pub async fn connect(url: impl AsRef<str>) -> OrmResult<Self> {
     let (clean_url, user, password) = split_userinfo(url.as_ref());
-    let mut client = clickhouse::Client::default().with_url(clean_url);
+    let (endpoint, database) = split_database(&clean_url);
+    let mut client = clickhouse::Client::default().with_url(endpoint);
+    if let Some(database) = database {
+      client = client.with_database(database);
+    }
     if let Some(user) = user {
       client = client.with_user(user);
     }

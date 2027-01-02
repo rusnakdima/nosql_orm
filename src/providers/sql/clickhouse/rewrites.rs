@@ -42,6 +42,25 @@ pub(super) fn split_userinfo(url: &str) -> (String, Option<String>, Option<Strin
   (clean, user, password)
 }
 
+// BackendKind encodes the database as a single path segment. Sending it as
+// an HTTP path would ask ClickHouse for a table. Keep custom endpoints intact.
+pub(super) fn split_database(url: &str) -> (&str, Option<&str>) {
+  let Some((host, database)) = url
+    .split_once("://")
+    .and_then(|(_, authority)| authority.split_once('/'))
+  else {
+    return (url, None);
+  };
+  if host.is_empty()
+    || host.contains(['?', '#'])
+    || database.is_empty()
+    || database.contains(['/', '?', '#'])
+  {
+    return (url, None);
+  }
+  (&url[..url.len() - database.len() - 1], Some(database))
+}
+
 // The crate's binder treats every `?` it finds as a parameter slot, even one
 // inside an inlined string literal, so a literal `?` is doubled to `??` —
 // the crate's own escape for a literal question mark.

@@ -5,7 +5,6 @@
 // of the `JSON` response document.
 
 use super::rewrites::*;
-use super::*;
 use crate::error::OrmError;
 use serde_json::Value;
 
@@ -115,6 +114,24 @@ fn credentials_are_split_out_of_the_url() {
   assert_eq!(url, "http://localhost:8123/default");
   assert!(user.is_none());
   assert!(password.is_none());
+}
+
+#[test]
+fn clickhouse_database_does_not_become_a_table_path() {
+  let (url, user, _) = split_userinfo("https://reader@[::1]:8443/analytics");
+  assert_eq!(user.as_deref(), Some("reader"));
+  assert_eq!(
+    split_database(&url),
+    ("https://[::1]:8443", Some("analytics"))
+  );
+  for endpoint in [
+    "http://localhost:8123",
+    "http://localhost:8123/",
+    "https://proxy/api/query",
+    "https://proxy/query?option=value",
+  ] {
+    assert_eq!(split_database(endpoint), (endpoint, None));
+  }
 }
 
 #[test]
