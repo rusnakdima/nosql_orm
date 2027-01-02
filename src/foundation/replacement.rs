@@ -10,9 +10,25 @@ use std::{
 #[cfg(test)]
 mod tests;
 
+// A concurrent fork can keep the same open file description alive until
+// exec. Unlock explicitly on cancellation, setup errors and after activation.
+// An inherited guard must never release its parent's lock.
+struct LockedOriginal {
+  file: File,
+  owner_pid: u32,
+}
+
+impl Drop for LockedOriginal {
+  fn drop(&mut self) {
+    if self.owner_pid == std::process::id() {
+      let _ = self.file.unlock();
+    }
+  }
+}
+
 pub struct Replacement {
   target: PathBuf,
-  original: File,
+  original: LockedOriginal,
   pending: PathBuf,
   file: File,
 }
@@ -48,11 +64,15 @@ impl Replacement {
     {
       return Err(invalid());
     }
-    let mut original = File::open(target)?;
-    original.try_lock().map_err(io::Error::from)?;
-    identity(&original, target)?;
+    let file = File::open(target)?;
+    file.try_lock().map_err(io::Error::from)?;
+    let mut original = LockedOriginal {
+      file,
+      owner_pid: std::process::id(),
+    };
+    identity(&original.file, target)?;
     let mut header = vec![0; prefix.len()];
-    original.read_exact(&mut header)?;
+    original.file.read_exact(&mut header)?;
     if header != prefix {
       return Err(invalid());
     }
@@ -89,12 +109,12 @@ impl Replacement {
     self.file.sync_all()?;
     self.file.rewind()?;
     verify(&mut self.file)?;
-    identity(&self.original, &self.target)?;
+    identity(&self.original.file, &self.target)?;
     identity(&self.file, &self.pending)?;
     self.file.set_permissions(Permissions::from_mode(0o700))?;
     self.file.sync_all()?;
     let dir = File::open(self.target.parent().ok_or_else(invalid)?)?;
-    let readonly = self.original.try_clone()?;
+    let readonly = self.original.file.try_clone()?;
     fs::hard_link(&self.target, backup)?;
     if let Err(error) = dir
       .sync_all()
@@ -106,7 +126,7 @@ impl Replacement {
     // Close the writable handle before exec. Keep the original locked through launch.
     self.file = readonly;
     if let Err(error) = dir.sync_all().and_then(|_| launch(&self.target)) {
-      identity(&self.original, backup)?;
+      identity(&self.original.file, backup)?;
       fs::rename(backup, &self.target)?;
       dir.sync_all()?;
       return Err(error);

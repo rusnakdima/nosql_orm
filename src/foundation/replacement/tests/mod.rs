@@ -73,3 +73,30 @@ fn private_replace_cancel_verify_launch_and_rollback() -> io::Result<()> {
   assert_eq!(fs::read_dir(dir.path())?.count(), 2);
   Ok(())
 }
+
+#[test]
+fn cancelled_replacement_releases_lock_before_inherited_handle_closes() -> io::Result<()> {
+  if fs::metadata("/proc/self")?.uid() == 0 {
+    return Ok(());
+  }
+  let dir = tempfile::tempdir()?;
+  let target = dir.path().join("program");
+  fs::write(&target, b"old")?;
+  let current = Replacement::begin(&target, b"old")?;
+  let inherited = current.original.file.try_clone()?;
+  assert!(matches!(
+    Replacement::begin(&target, b"old"),
+    Err(e) if e.kind() == io::ErrorKind::WouldBlock
+  ));
+  drop(current);
+  let retry = Replacement::begin(&target, b"old")?;
+  drop(inherited);
+  assert!(matches!(
+    Replacement::begin(&target, b"old"),
+    Err(e) if e.kind() == io::ErrorKind::WouldBlock
+  ));
+  drop(retry);
+  assert_eq!(fs::read(&target)?, b"old");
+  assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+  Ok(())
+}
