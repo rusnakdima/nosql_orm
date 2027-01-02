@@ -245,6 +245,23 @@ pub async fn connect_backend_for_test(
   connect_backend(kind, url).await
 }
 
+/// Reopen a saved database for normal use. A moved SQLite file must
+/// not silently become a new empty database, even if removed during open.
+pub async fn connect_existing_backend_in_database(
+  kind: BackendKind,
+  url: &str,
+  target: &str,
+) -> OrmResult<Arc<dyn StorageBackend>> {
+  #[cfg(feature = "sql-sqlite")]
+  if kind == BackendKind::Sqlite && target.is_empty() {
+    let path = strip_scheme(url, "sqlite://");
+    return Ok(Arc::new(
+      crate::providers::sql::SqliteProvider::open_existing(path).await?,
+    ));
+  }
+  connect_backend_in_database(kind, url, target).await
+}
+
 pub async fn connect_backend(kind: BackendKind, url: &str) -> OrmResult<Arc<dyn StorageBackend>> {
   connect_backend_in_database(kind, url, "").await
 }

@@ -33,20 +33,29 @@ impl SqliteProvider {
   }
 
   pub(crate) async fn open(path: &str, probe: bool) -> OrmResult<Self> {
+    Self::open_with(
+      path,
+      probe.then_some(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY),
+    )
+    .await
+  }
+
+  pub(crate) async fn open_existing(path: &str) -> OrmResult<Self> {
+    Self::open_with(path, Some(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)).await
+  }
+
+  async fn open_with(path: &str, existing: Option<rusqlite::OpenFlags>) -> OrmResult<Self> {
     let path_str = path.to_owned();
     let conn = tokio::task::spawn_blocking(move || {
-      if probe && path_str != ":memory:" {
+      if let Some(flags) = existing.filter(|_| path_str != ":memory:") {
         if !Path::new(&path_str).is_file() {
           return Err(OrmError::Connection(
-            "Choose an existing SQLite file to test the connection.".into(),
+            "Choose an existing SQLite file.".into(),
           ));
         }
         // A metadata check alone races removal. Never pass CREATE to SQLite.
-        let conn = rusqlite::Connection::open_with_flags(
-          &path_str,
-          rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|_| OrmError::Connection("Cannot read the selected SQLite file.".into()))?;
+        let conn = rusqlite::Connection::open_with_flags(&path_str, flags)
+          .map_err(|_| OrmError::Connection("Cannot read the selected SQLite file.".into()))?;
         // Opening a handle or selecting a constant does not validate the header.
         conn
           .query_row("PRAGMA schema_version", [], |_| Ok(()))

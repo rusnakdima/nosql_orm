@@ -339,3 +339,31 @@ fn mongo_srv_uses_dns_ports_and_direct_connections_keep_their_port() {
     "mongodb+srv://test.mongodb.net/orders"
   );
 }
+
+#[cfg(feature = "sql-sqlite")]
+#[tokio::test]
+async fn saved_sqlite_reopens_for_writes_but_never_creates_or_accepts_invalid_files() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("missing").join("sample.db");
+  let url = format!("sqlite://{}", path.display());
+  let open = || connect_existing_backend_in_database(BackendKind::Sqlite, &url, "");
+  assert!(open().await.is_err());
+  assert!(!path.parent().unwrap().exists());
+  drop(connect_backend(BackendKind::Sqlite, &url).await.unwrap());
+  let db = open().await.unwrap();
+  db.execute_raw("CREATE TABLE evidence (id INTEGER)", vec![])
+    .await
+    .unwrap();
+  drop(db);
+  std::fs::remove_file(&path).unwrap();
+  assert!(open().await.is_err());
+  assert!(!path.exists());
+  std::fs::write(&path, b"not sqlite").unwrap();
+  assert!(open().await.is_err());
+  assert_eq!(std::fs::read(path).unwrap(), b"not sqlite");
+  assert!(
+    connect_existing_backend_in_database(BackendKind::Sqlite, ":memory:", "")
+      .await
+      .is_ok()
+  );
+}
